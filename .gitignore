@@ -4,7 +4,11 @@
 ext/
 # Packed site backings (rebuilt by pack_public.py)
 __ignore__site/
-# Rendered from sibling extension-*/README.md by pack_public.py
-public/extensions/
+# The website's packages, caches and build output
+node_modules/
+.astro/
+web/dist/
 __pycache__/
 .DS_Store
+# Made by scripts/release.sh
+release.tar.gz

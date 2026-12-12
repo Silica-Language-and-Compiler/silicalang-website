@@ -1,0 +1,21 @@
+---
+import Layout from "@/layouts/Layout.astro";
+import { Playground } from "@/components/playground/playground";
+---
+
+<Layout
+  app
+  title="Playground"
+  description="Write a Silica program in the browser, run it, and see the result."
+  path="/playground.html"
+>
+  <Playground client:only="react">
+    <p slot="fallback" class="p-6 text-sm text-muted-foreground">Loading the editor…</p>
+  </Playground>
+  <noscript>
+    <p class="p-6">
+      The playground needs JavaScript. Without it, install the <code>silica</code> command from the
+      <a href="/#get-started" class="text-primary underline">home page</a> and run programs on your machine.
+    </p>
+  </noscript>
+</Layout>

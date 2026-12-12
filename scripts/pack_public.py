@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Packs silicalang-website/public/ into Silica storage backings that the server reads at run time.
+"""Packs the built site, web/dist/, into Silica storage backings that the server reads at run time.
 
-Run from the repository root or as `python3 scripts/pack_public.py`.
+Build the site first (`npm run build` in web/), then run `python3 scripts/pack_public.py` from the
+repository root.
 
 Silica has no files, paths or directories (transport_serialization_design.md §6.8): a program reads
 bytes only through a storage carrier, a `(:store)` log on a `(:backing, path, capacity, retention)`
-file ending in `.sildat`. So every file in public/ is turned into one such log, and the server opens
+file ending in `.sildat`. So every file in web/dist/ is turned into one such log, and the server opens
 the log for a page when a request needs it, through a carrier it starts for that path.
 
 What this script writes, into silicalang-website/__ignore__site/:
@@ -29,15 +30,13 @@ The record layout is the one csv_to_sildat.py in ml-linear-regression explains (
 the :storage segment header, wireframe@record, an ETF string). All integers are big-endian.
 
 usage: pack_public.py            pack once
-       pack_public.py --watch    pack, then pack again whenever a file in public/ changes
+       pack_public.py --watch    pack, then pack again whenever a file in web/dist/ changes
 """
 import hashlib
 import os
 import struct
 import sys
 import time
-
-import extension_pages
 
 BLOCK = 4096
 HEADER = 16
@@ -61,13 +60,14 @@ TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
+    ".woff2": "font/woff2",
 }
 
-BINARY_EXTS = {".png", ".ico", ".webp", ".jpg", ".jpeg", ".gif"}
+BINARY_EXTS = {".png", ".ico", ".webp", ".jpg", ".jpeg", ".gif", ".woff2"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PUBLIC = os.path.join(ROOT, "public")
+PUBLIC = os.path.join(ROOT, "web", "dist")
 SITE = os.path.join(ROOT, "__ignore__site")
 
 
@@ -162,9 +162,8 @@ def site_files():
 
 
 def pack():
-    names = extension_pages.write_extension_pages()
-    if names:
-        print("extensions: " + ", ".join(names))
+    if not os.path.isfile(os.path.join(PUBLIC, "index.html")):
+        sys.exit("pack_public: web/dist/ has no site; run `npm ci && npm run build` in web/ first")
     os.makedirs(SITE, exist_ok=True)
     lines, keep = [], {"manifest.sildat"}
     for url, full in site_files():
@@ -206,12 +205,7 @@ def pack():
 def snapshot():
     seen = []
     for url, full in site_files():
-        if url.startswith("/extensions/"):
-            continue
         seen.append((url, os.stat(full).st_mtime_ns, os.stat(full).st_size))
-    for _name, _repo, path in extension_pages.extension_sources():
-        st = os.stat(path)
-        seen.append((path, st.st_mtime_ns, st.st_size))
     return seen
 
 

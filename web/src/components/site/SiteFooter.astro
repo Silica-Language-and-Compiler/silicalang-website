@@ -1,0 +1,54 @@
+---
+import { DOCS, GITHUB, LEARN, PROJECTS } from "@/data/site";
+
+const columns = [
+  {
+    label: "Site",
+    links: [
+      { title: "Playground", href: "/playground.html" },
+      { title: "Extensions", href: "/extensions/" },
+      { title: "Project status", href: "/project-status/" },
+    ],
+  },
+  { label: "Learn", links: [{ title: "Documentation", href: `${DOCS}/` }, ...LEARN] },
+  { label: "Projects", links: PROJECTS },
+  {
+    label: "Community",
+    links: [
+      { title: "GitHub organization", href: GITHUB },
+      { title: "Participate", href: `${DOCS}/participate/` },
+      { title: "Roadmap", href: `${GITHUB}/silica/blob/main/ROADMAP.md` },
+      { title: "Contributing", href: `${GITHUB}/silica/blob/main/CONTRIBUTING.md` },
+    ],
+  },
+];
+---
+
+<footer class="mt-24 border-t">
+  <div class="mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:px-6 lg:grid-cols-[1.2fr_3fr]">
+    <div>
+      <img src="/silica_icon_emoji.png" alt="" width="106" height="56" class="h-7 w-auto" />
+      <p class="mt-4 max-w-56 text-sm leading-relaxed text-muted-foreground">
+        Secure by default at compile time — fail soft, never fail silent.
+      </p>
+    </div>
+    <div class="grid grid-cols-2 gap-8 sm:grid-cols-4">
+      {
+        columns.map((column) => (
+          <div>
+            <h2 class="text-sm font-medium">{column.label}</h2>
+            <ul class="mt-3 space-y-2.5">
+              {column.links.map((link) => (
+                <li>
+                  <a href={link.href} class="text-sm text-muted-foreground hover:text-foreground">
+                    {link.title}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</footer>

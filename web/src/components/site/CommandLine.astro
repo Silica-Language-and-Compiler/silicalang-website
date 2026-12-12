@@ -1,0 +1,15 @@
+---
+import { CopyButton } from "./copy-button";
+
+interface Props {
+  command: string;
+}
+const { command } = Astro.props;
+---
+
+<div class="flex max-w-full self-start items-center gap-2 rounded-xl border bg-code py-1.5 pr-1.5 pl-4">
+  <code class="min-w-0 flex-1 overflow-x-auto font-mono text-[0.8rem] whitespace-nowrap">
+    <span class="text-muted-foreground select-none" aria-hidden="true">$ </span>{command}
+  </code>
+  <CopyButton client:visible text={command} label="Copy the command" />
+</div>

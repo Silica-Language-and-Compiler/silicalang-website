@@ -1,0 +1,81 @@
+---
+import "@/styles/global.css";
+import { getCollection } from "astro:content";
+import { SiteHeader } from "@/components/site/site-header";
+import SiteFooter from "@/components/site/SiteFooter.astro";
+import { EXAMPLES } from "@/data/examples";
+import { DOCS, extensionLinks, LEARN, PROJECTS } from "@/data/site";
+
+interface Props {
+  title?: string;
+  description: string;
+  /** The published URL path, for the canonical link. Leave out for pages search engines should skip. */
+  path?: string;
+  /** Fill the window like an application: no footer, and the page itself does not scroll. */
+  app?: boolean;
+}
+
+const { title, description, path, app = false } = Astro.props;
+const site = "Silica Language and Compiler";
+const fullTitle = title ? `${title} · ${site}` : `${site}: a memory-safe functional systems language`;
+const canonical = path && new URL(path, Astro.site).href;
+
+const published = (await getCollection("extensions")).map((entry) => entry.id);
+const extensions = extensionLinks(published);
+const search = [
+  {
+    label: "Pages",
+    items: [
+      { title: "Home", href: "/" },
+      { title: "Playground", href: "/playground.html", hint: "Write and run Silica" },
+      { title: "Extensions", href: "/extensions/", hint: "Official libraries" },
+      { title: "Project status", href: "/project-status/", hint: "Where the projects stand" },
+      { title: "Install", href: "/#get-started", hint: "Get the silica command" },
+      { title: "Documentation", href: `${DOCS}/` },
+    ],
+  },
+  { label: "Learn", items: LEARN.map((l) => ({ title: l.title, href: l.href, hint: l.description })) },
+  {
+    label: "Extensions",
+    items: extensions.map((l) => ({ title: l.title, href: l.href, hint: l.description })),
+  },
+  {
+    label: "Playground examples",
+    items: EXAMPLES.map((e) => ({ title: e.title, href: `/playground.html#example=${e.id}`, hint: e.hint })),
+  },
+  { label: "Projects", items: PROJECTS.map((l) => ({ title: l.title, href: l.href, hint: l.description })) },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title ?? site} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content={new URL("/silica_icon_small.png", Astro.site).href} />
+    <meta name="twitter:card" content="summary" />
+    {canonical && <meta property="og:url" content={canonical} />}
+    {canonical && <link rel="canonical" href={canonical} />}
+    <link rel="icon" href="/silica_icon_small.png" />
+  </head>
+  <body class:list={[app ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-dvh flex-col"]}>
+    <a
+      href="#content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:text-primary-foreground"
+    >
+      Skip to content
+    </a>
+    <header class:list={["z-40 border-b bg-background/85 backdrop-blur", !app && "sticky top-0"]}>
+      <SiteHeader client:load pathname={Astro.url.pathname} extensions={extensions} search={search} />
+    </header>
+    <main id="content" class:list={["flex-1", app && "min-h-0"]}>
+      <slot />
+    </main>
+    {!app && <SiteFooter />}
+  </body>
+</html>

@@ -1,0 +1,51 @@
+---
+import type { MarkdownHeading } from "astro";
+import Layout from "./Layout.astro";
+import Toc from "@/components/site/Toc.astro";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+
+interface Props {
+  title: string;
+  heading?: string;
+  description: string;
+  path: string;
+  crumbs?: { title: string; href: string }[];
+  headings?: MarkdownHeading[];
+}
+
+const { title, heading = title, description, path, crumbs = [], headings = [] } = Astro.props;
+const sections = headings.filter((h) => h.depth === 2);
+---
+
+<Layout title={title} description={description} path={path}>
+  <div class="mx-auto grid max-w-6xl gap-12 px-4 pt-10 sm:px-6 lg:grid-cols-[minmax(0,1fr)_13rem]">
+    <article class="min-w-0 max-w-3xl">
+      <Breadcrumb>
+        <BreadcrumbList>
+          {
+            [{ title: "Home", href: "/" }, ...crumbs].map((crumb) => (
+              <>
+                <BreadcrumbItem>
+                  <BreadcrumbLink href={crumb.href}>{crumb.title}</BreadcrumbLink>
+                </BreadcrumbItem>
+                <BreadcrumbSeparator />
+              </>
+            ))
+          }
+          <BreadcrumbItem><BreadcrumbPage>{title}</BreadcrumbPage></BreadcrumbItem>
+        </BreadcrumbList>
+      </Breadcrumb>
+      <h1 class="mt-5 text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{heading}</h1>
+      <slot name="intro" />
+      <div class="prose mt-8"><slot /></div>
+    </article>
+    {sections.length > 1 && <Toc headings={sections} />}
+  </div>
+</Layout>

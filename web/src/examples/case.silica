@@ -1,0 +1,17 @@
+fn labeled(n: int64) -> string {
+    case n of {
+        x: int64 if x > 0 -> "positive";
+        x: int64 if x < 0 -> "negative";
+        _: int64 -> "zero"
+    }
+}
+
+fn main() -> atom {
+    sequence proc[device_io]
+        _: atom <- println(labeled(0 - 7));
+        _: atom <- println(labeled(0));
+        _: atom <- println(labeled(4))
+    produces
+        pure :ok
+    end
+}

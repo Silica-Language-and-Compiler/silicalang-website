@@ -1,0 +1,52 @@
+---
+import type { MarkdownHeading } from "astro";
+
+interface Props {
+  headings: MarkdownHeading[];
+}
+const { headings } = Astro.props;
+---
+
+<aside class="hidden lg:block">
+  <nav aria-labelledby="toc-title" class="sticky top-20" data-toc>
+    <h2 id="toc-title" class="text-sm font-medium">On this page</h2>
+    <ul class="mt-3 border-l">
+      {
+        headings.map((h) => (
+          <li>
+            <a
+              href={`#${h.slug}`}
+              class="-ml-px block border-l border-transparent py-1 pl-4 text-sm text-muted-foreground hover:text-foreground aria-[current]:border-primary aria-[current]:text-foreground"
+            >
+              {h.text}
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </nav>
+</aside>
+
+<script>
+  // Mark the section being read: the last heading that has passed under the site header.
+  const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-toc] a")];
+  const headings = links.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1))));
+
+  const mark = () => {
+    let current = 0;
+    headings.forEach((heading, i) => {
+      if (heading && heading.getBoundingClientRect().top < 120) current = i;
+    });
+    const atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 2;
+    if (atEnd) current = links.length - 1;
+    links.forEach((link, i) => {
+      if (i === current) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
+    });
+  };
+
+  if (links.length) {
+    document.addEventListener("scroll", mark, { passive: true });
+    mark();
+  }
+</script>

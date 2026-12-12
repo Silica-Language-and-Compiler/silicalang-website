@@ -1,0 +1,265 @@
+---
+import { ArrowRightIcon, ArrowUpRightIcon, BoxesIcon, LayersIcon, MessagesSquareIcon, ScanEyeIcon } from "lucide-react";
+import Layout from "@/layouts/Layout.astro";
+import CommandLine from "@/components/site/CommandLine.astro";
+import { CodeShowcase, type SampleId } from "@/components/home/code-showcase";
+import { Badge } from "@/components/ui/badge";
+import { ButtonLink } from "@/components/site/button-link";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { exampleById } from "@/data/examples";
+import { DOCS, GITHUB, INSTALL, LEARN, PROJECTS } from "@/data/site";
+import { highlightSilica } from "@/lib/highlight";
+
+/** Drops the file's opening comment block: the showcase has room for the code only. */
+const withoutIntro = (source: string) => source.replace(/^(\/\/[^\n]*\n)+\n*/, "");
+
+const samples = await Promise.all(
+  (["case", "shapes", "countdown", "hello"] satisfies SampleId[]).map(async (id) => {
+    const example = exampleById(id)!;
+    return { id, title: example.title, html: await highlightSilica(withoutIntro(example.source)) };
+  }),
+);
+
+const rejected = await highlightSilica(`fn describe(n: int64) -> string {
+    case n of {
+        0 -> "none";
+        1 -> "one"
+    }
+}`);
+
+const features = [
+  {
+    icon: ScanEyeIcon,
+    title: "Effects are explicit",
+    text: "I/O, allocation and concurrency are declared on the sequence that performs them, and the compiler checks the declaration. Reviewers and tools read the same contract.",
+  },
+  {
+    icon: MessagesSquareIcon,
+    title: "Actors pass messages",
+    text: "Actors are isolated and communicate by call and cast instead of sharing mutable memory. Supervisors restart the ones that fail.",
+  },
+  {
+    icon: LayersIcon,
+    title: "Memory lives in regions",
+    text: "Ownership and lifetimes are static, and a reference never leaves the region that holds its memory. There is no garbage collector.",
+  },
+  {
+    icon: BoxesIcon,
+    title: "Made for bare metal",
+    text: "Silica is designed for bare-metal systems and also runs on a host OS. The compiler is written in Silica and builds itself.",
+  },
+];
+
+const platforms = [
+  ["macOS", "Apple Silicon"],
+  ["Linux", "AArch64"],
+  ["Linux", "x86-64"],
+  ["ESP32-S3", "No OS, cross-compiled"],
+];
+---
+
+<Layout
+  description="Silica is a memory-safe, functional systems language with explicit effects, actors and region-based memory. Try it in the browser."
+  path="/"
+>
+  <section class="mx-auto grid max-w-6xl items-center gap-12 px-4 pt-14 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] lg:pt-20">
+    <div class="min-w-0">
+      <a href="/project-status/" class="inline-block rounded-full">
+        <Badge variant="outline" className="h-6 gap-1.5 px-2.5">
+          <span class="size-1.5 rounded-full bg-brand"></span>
+          Pre-release: see where the projects stand
+          <ArrowRightIcon />
+        </Badge>
+      </a>
+      <h1 class="mt-6 text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
+        A memory-safe systems language with nothing hidden
+      </h1>
+      <p class="mt-5 max-w-xl text-lg leading-relaxed text-pretty text-muted-foreground">
+        Silica is a functional language with explicit effects, actors that pass messages, and
+        region-based memory instead of a garbage collector. The compiler rejects unsafe or
+        accidental behavior, with errors you can act on.
+      </p>
+      <div class="mt-8 flex flex-wrap gap-3">
+        <ButtonLink href="/playground.html" size="lg" className="px-4">
+          Open the playground
+          <ArrowRightIcon />
+        </ButtonLink>
+        <ButtonLink href={`${DOCS}/`} size="lg" variant="outline" className="px-4">
+          Read the docs
+          <ArrowUpRightIcon />
+        </ButtonLink>
+      </div>
+    </div>
+    <CodeShowcase client:load samples={samples.map(({ id, title }) => ({ id, title }))}>
+      <Fragment slot="case" set:html={samples[0].html} />
+      <Fragment slot="shapes" set:html={samples[1].html} />
+      <Fragment slot="countdown" set:html={samples[2].html} />
+      <Fragment slot="hello" set:html={samples[3].html} />
+    </CodeShowcase>
+  </section>
+
+  <section aria-label="Platforms" class="mx-auto mt-20 max-w-6xl px-4 sm:px-6">
+    <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border bg-border lg:grid-cols-4">
+      {
+        platforms.map(([name, detail]) => (
+          <div class="bg-background px-5 py-4">
+            <dt class="font-medium">{name}</dt>
+            <dd class="text-sm text-muted-foreground">{detail}</dd>
+          </div>
+        ))
+      }
+    </dl>
+  </section>
+
+  <section class="mx-auto mt-24 max-w-6xl px-4 sm:px-6">
+    <h2 class="max-w-2xl text-3xl font-semibold tracking-tight text-balance">
+      What a program does is written where it does it
+    </h2>
+    <div class="mt-10 grid gap-x-12 gap-y-10 sm:grid-cols-2">
+      {
+        features.map(({ icon: Icon, title, text }) => (
+          <div class="flex gap-4">
+            <Icon className="mt-0.5 size-5 shrink-0 text-primary" />
+            <div>
+              <h3 class="font-medium">{title}</h3>
+              <p class="mt-1.5 text-[0.95rem] leading-relaxed text-muted-foreground">{text}</p>
+            </div>
+          </div>
+        ))
+      }
+    </div>
+    <ButtonLink href={`${DOCS}/design-principles/`} variant="link" className="mt-8 px-0">
+      Read the design principles
+      <ArrowUpRightIcon />
+    </ButtonLink>
+  </section>
+
+  <section class="mx-auto mt-24 max-w-6xl px-4 sm:px-6">
+    <div class="grid gap-10 rounded-2xl border bg-card p-6 sm:p-10 lg:grid-cols-2 lg:items-center">
+      <div>
+        <h2 class="text-3xl font-semibold tracking-tight text-balance">
+          The compiler refuses the almost right
+        </h2>
+        <p class="mt-4 leading-relaxed text-muted-foreground">
+          This function has no answer for 2. Silica won’t compile it: the error says what is missing,
+          how to write it, and which section of the specification has the rule.
+        </p>
+        <p class="mt-4 leading-relaxed text-muted-foreground">
+          Unused bindings, undeclared effects and unhandled cases are all compile-time errors.
+        </p>
+      </div>
+      <div class="min-w-0 overflow-hidden rounded-xl border bg-code font-mono text-[0.8rem] leading-6">
+        <div class="overflow-x-auto p-4" set:html={rejected} />
+        <div class="border-t bg-destructive/5 p-4">
+          <p class="text-destructive">E2008 at line 2, column 5</p>
+          <p class="mt-1">
+            case over int64 has no catch-all arm; add `_: int64 -&gt; ...` as the last arm
+          </p>
+          <p class="mt-1 text-muted-foreground">See specification: sect3.6.3</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="get-started" class="mx-auto mt-24 max-w-6xl scroll-mt-20 px-4 sm:px-6">
+    <h2 class="text-3xl font-semibold tracking-tight">Get started</h2>
+    <ol class="mt-8 space-y-8">
+      <li class="grid grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-8">
+        <div>
+          <h3 class="font-medium">1. Install the CLI</h3>
+          <p class="mt-1 text-sm leading-relaxed text-muted-foreground">
+            The first run downloads the latest released compiler for your machine.
+          </p>
+        </div>
+        <CommandLine command={INSTALL} />
+      </li>
+      <li class="grid grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-8">
+        <div>
+          <h3 class="font-medium">2. Run an example</h3>
+          <p class="mt-1 text-sm leading-relaxed text-muted-foreground">
+            Clone the examples, then build and run one with a single command.
+          </p>
+        </div>
+        <div class="min-w-0 space-y-2">
+          <CommandLine command={`git clone ${GITHUB}/silica-examples && cd silica-examples`} />
+          <CommandLine command="silica run hello-world" />
+        </div>
+      </li>
+      <li class="grid grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-8">
+        <div>
+          <h3 class="font-medium">3. Learn the language</h3>
+          <p class="mt-1 text-sm leading-relaxed text-muted-foreground">
+            Two short books, for people new to programming and for people who aren’t.
+          </p>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          {
+            LEARN.slice(0, 2).map((link) => (
+              <a href={link.href} class="group rounded-xl">
+                <Card className="h-full transition-colors group-hover:bg-accent/50">
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-1">
+                      {link.title}
+                      <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
+                    </CardTitle>
+                    <CardDescription>{link.description}</CardDescription>
+                  </CardHeader>
+                </Card>
+              </a>
+            ))
+          }
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section id="projects" class="mx-auto mt-24 max-w-6xl scroll-mt-20 px-4 sm:px-6">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div class="max-w-2xl">
+        <h2 class="text-3xl font-semibold tracking-tight">Projects</h2>
+        <p class="mt-3 leading-relaxed text-muted-foreground">
+          The Silica Language and Compiler organization coordinates, promotes and oversees the
+          language, its compiler, and the tooling and extensions that grow around them.
+        </p>
+      </div>
+      <ButtonLink href="/project-status/" variant="outline">
+        Project status
+        <ArrowRightIcon />
+      </ButtonLink>
+    </div>
+    <div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {
+        PROJECTS.map((link) => (
+          <a href={link.href} class="group rounded-xl">
+            <Card className="h-full transition-colors group-hover:bg-accent/50">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-1">
+                  {link.title}
+                  <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
+                </CardTitle>
+                <CardDescription className="leading-relaxed">{link.description}</CardDescription>
+              </CardHeader>
+            </Card>
+          </a>
+        ))
+      }
+    </div>
+  </section>
+
+  <section id="get-involved" class="mx-auto mt-24 max-w-6xl scroll-mt-20 px-4 sm:px-6">
+    <h2 class="text-3xl font-semibold tracking-tight">Get involved</h2>
+    <p class="mt-3 max-w-2xl leading-relaxed text-muted-foreground">
+      Silica’s security story and runtime architecture are being shaped in the open. New tooling and
+      extensions are welcome as repositories in the organization.
+    </p>
+    <div class="mt-6 flex flex-wrap gap-3">
+      <ButtonLink href={`${DOCS}/participate/`}>See in-flight work</ButtonLink>
+      <ButtonLink href={`${GITHUB}/silica/blob/main/ROADMAP.md`} variant="outline">
+        Read the roadmap
+      </ButtonLink>
+      <ButtonLink href={`${GITHUB}/silica/blob/main/CONTRIBUTING.md`} variant="outline">
+        How to contribute
+      </ButtonLink>
+    </div>
+  </section>
+</Layout>

@@ -1,0 +1,7 @@
+fn main() -> atom {
+    sequence proc[device_io]
+        _: atom <- println("Hello, world!")
+    produces
+        pure :ok
+    end
+}

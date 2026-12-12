@@ -1,0 +1,37 @@
+---
+import { getCollection, render } from "astro:content";
+import { ArrowUpRightIcon } from "lucide-react";
+import DocLayout from "@/layouts/DocLayout.astro";
+import CommandLine from "@/components/site/CommandLine.astro";
+import { ButtonLink } from "@/components/site/button-link";
+import { GITHUB } from "@/data/site";
+
+export async function getStaticPaths() {
+  const entries = await getCollection("extensions");
+  return entries.map((entry) => ({ params: { name: entry.id }, props: { entry } }));
+}
+
+const { entry } = Astro.props;
+const { name, repo, summary } = entry.data;
+const { Content, headings } = await render(entry);
+---
+
+<DocLayout
+  title={name}
+  description={`${summary}. A Silica extension.`}
+  path={`/extensions/${name}/`}
+  crumbs={[{ title: "Extensions", href: "/extensions/" }]}
+  headings={headings}
+>
+  <Fragment slot="intro">
+    <p class="mt-3 text-lg text-muted-foreground">{summary}</p>
+    <div class="mt-5 flex flex-wrap items-center gap-3">
+      {name !== "example" && <div class="w-72"><CommandLine command={`silica install ${name}`} /></div>}
+      <ButtonLink href={`${GITHUB}/${repo}`} variant="outline" size="lg">
+        Source on GitHub
+        <ArrowUpRightIcon />
+      </ButtonLink>
+    </div>
+  </Fragment>
+  <Content />
+</DocLayout>

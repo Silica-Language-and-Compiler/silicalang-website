@@ -11,13 +11,14 @@ the specification with the `silica` command:
 
 Build and run from the repository root:
 
+    (cd web && npm ci && npm run build)
     python3 scripts/pack_public.py
     silica build server
     silica run server
 
-The HTTP server lives in `server/`. Static files live in `public/` and must be packed into
-`__ignore__site/` before a run. `POST /api/run` executes submitted Silica with `silica run`
-via `extension-process`.
+The HTTP server lives in `server/`. The pages are an Astro and shadcn/ui project in `web/`; its
+build, `web/dist/`, must be packed into `__ignore__site/` before a run. `POST /api/run` executes
+submitted Silica with `silica run` via `extension-process`.
 
 Check the same way CI does:
 

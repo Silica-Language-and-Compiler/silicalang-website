@@ -1,0 +1,10 @@
+fn main() -> atom {
+    sequence proc[device_io]
+        _: atom <- print_boolean(3 < 10);
+        _: atom <- println("");
+        _: atom <- print_boolean(3 > 10);
+        _: atom <- println("")
+    produces
+        pure :ok
+    end
+}

@@ -1,0 +1,9 @@
+fn main() -> atom {
+    sequence proc[device_io]
+        n: int64 <- 2 + 3 * 4;
+        _: atom <- print_int64(n);
+        _: atom <- println("")
+    produces
+        pure :ok
+    end
+}

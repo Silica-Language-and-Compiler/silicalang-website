@@ -1,0 +1,63 @@
+#!/bin/bash
+# Installs a release sent on standard input and restarts the site. This is the only command the
+# pipeline's SSH key can run (see provision.sh), and it runs as the user `deploy`.
+#
+# A release is a .tar.gz of: server (the built binary), __ignore__site/ (the packed pages) and
+# REVISION (the commit). If the new release does not answer, the previous one is put back.
+set -euo pipefail
+
+root=/srv/silicalang
+keep=5
+
+exec 9> "$root/.deploy.lock"
+flock -w 300 9 || { echo "another deploy is still running" >&2; exit 1; }
+
+incoming="$(mktemp -d "$root/releases/.incoming.XXXXXX")"
+trap 'rm -rf "$incoming"' EXIT
+tar -xzf - -C "$incoming" --no-same-owner --no-same-permissions
+
+revision="$(head -c 64 "$incoming/REVISION")"
+[[ "$revision" =~ ^[0-9a-f]{7,40}$ ]] || { echo "REVISION is not a commit" >&2; exit 1; }
+[ -f "$incoming/server" ] || { echo "the release has no server" >&2; exit 1; }
+[ -f "$incoming/__ignore__site/manifest.sildat" ] || { echo "the release has no packed site" >&2; exit 1; }
+
+release="$root/releases/$(date -u +%Y%m%d-%H%M%S)-${revision:0:12}"
+chmod -R u=rwX,go=rX "$incoming"
+chmod 755 "$incoming/server"
+mv "$incoming" "$release"
+
+point_at() {
+  ln -sfn "$1" "$root/.next"
+  mv -T "$root/.next" "$root/current"
+  sudo /usr/bin/systemctl restart silicalang.service
+}
+
+answers() {
+  for _ in $(seq 1 30); do
+    sleep 1
+    curl -fsS -m 5 -o /dev/null http://127.0.0.1:8080/ 2>/dev/null && return 0
+  done
+  return 1
+}
+
+previous="$(readlink "$root/current" || true)"
+point_at "$release"
+if ! answers; then
+  echo "release $revision does not answer" >&2
+  if [ -n "$previous" ] && [ -d "$previous" ]; then
+    point_at "$previous"
+    if answers; then echo "put back $(basename "$previous")" >&2
+    else echo "the previous release does not answer either" >&2; fi
+  else
+    rm -f "$root/current"
+  fi
+  rm -rf "$release"
+  exit 1
+fi
+echo "live: $(basename "$release")"
+
+# Names start with the time, so the order of names is the order of releases.
+find "$root/releases" -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | head -n "-$keep" |
+  while IFS= read -r old; do
+    [ "$old" = "$(readlink "$root/current")" ] || rm -rf "$old"
+  done

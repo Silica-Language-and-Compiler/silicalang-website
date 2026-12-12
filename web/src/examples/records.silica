@@ -1,0 +1,14 @@
+fn area(box: { width: int64, height: int64 }) -> int64 {
+    box.width * box.height
+}
+
+fn main() -> atom {
+    sequence proc[device_io]
+        box: { width: int64, height: int64 } <- { width: 3, height: 4 };
+        n: int64 <- area(box);
+        _: atom <- print_int64(n);
+        _: atom <- println("")
+    produces
+        pure :ok
+    end
+}
