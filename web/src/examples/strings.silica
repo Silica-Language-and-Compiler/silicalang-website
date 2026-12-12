@@ -1,0 +1,8 @@
+fn main() -> atom {
+    sequence proc[device_io]
+        greeting: string <- concat("Hello, ", "Silica!");
+        _: atom <- println(greeting)
+    produces
+        pure :ok
+    end
+}

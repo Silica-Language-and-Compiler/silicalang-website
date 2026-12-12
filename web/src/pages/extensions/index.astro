@@ -1,0 +1,47 @@
+---
+import { getCollection } from "astro:content";
+import { ArrowRightIcon, ArrowUpRightIcon } from "lucide-react";
+import Layout from "@/layouts/Layout.astro";
+import CommandLine from "@/components/site/CommandLine.astro";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { extensionLinks, isExternal } from "@/data/site";
+
+const links = extensionLinks((await getCollection("extensions")).map((entry) => entry.id));
+---
+
+<Layout
+  title="Extensions"
+  description="The official Silica extensions: reusable libraries, written in Silica, that a project adds with silica install."
+  path="/extensions/"
+>
+  <div class="mx-auto max-w-6xl px-4 pt-14 sm:px-6">
+    <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">Extensions</h1>
+    <p class="mt-4 max-w-2xl text-lg leading-relaxed text-muted-foreground">
+      Reusable libraries, written in Silica, that a project adds with one command. Each one lands in
+      the project’s <code class="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">ext/</code> folder,
+      specification included.
+    </p>
+    <div class="mt-6 max-w-sm"><CommandLine command="silica install fs" /></div>
+    <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {
+        links.map((link) => (
+          <a href={link.href} class="group rounded-xl">
+            <Card className="h-full transition-colors group-hover:bg-accent/50">
+              <CardHeader>
+                <CardTitle className="flex items-center justify-between font-mono">
+                  {link.title}
+                  {isExternal(link.href) ? (
+                    <ArrowUpRightIcon className="size-4 text-muted-foreground" />
+                  ) : (
+                    <ArrowRightIcon className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+                  )}
+                </CardTitle>
+                <CardDescription className="leading-relaxed">{link.description}</CardDescription>
+              </CardHeader>
+            </Card>
+          </a>
+        ))
+      }
+    </div>
+  </div>
+</Layout>

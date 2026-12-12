@@ -1,0 +1,32 @@
+# HTTPS, compression and caching in front of the Silica server. deploy/provision.sh installs this.
+(site) {
+	encode zstd gzip
+	request_body {
+		max_size 64KB
+	}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		-Server
+	}
+	# Build files carry a hash of their content in their name, so a name never changes meaning.
+	header /_astro/* {
+		match status 200 304
+		>Cache-Control "public, max-age=31536000, immutable"
+	}
+	reverse_proxy 127.0.0.1:8080
+}
+
+silicalang.org {
+	import site
+}
+
+www.silicalang.org {
+	redir https://silicalang.org{uri} permanent
+}
+
+# By address, without HTTPS: to check the server before, or without, DNS.
+:80 {
+	import site
+}

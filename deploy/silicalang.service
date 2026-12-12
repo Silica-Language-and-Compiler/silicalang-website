@@ -1,0 +1,50 @@
+# The website's Silica server. deploy/provision.sh installs this file.
+[Unit]
+Description=silicalang.org
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+User=silicalang
+Group=silicalang
+# The server reads __ignore__site/ in the folder it starts in, and Silica's storage carriers open
+# those files for writing. Each start gets its own copy, so the release itself stays read-only.
+RuntimeDirectory=silicalang
+WorkingDirectory=/run/silicalang
+ExecStartPre=/usr/bin/cp -rL --no-preserve=mode /srv/silicalang/current/__ignore__site /run/silicalang/
+ExecStart=/srv/silicalang/current/server
+# The playground runs $HOME/.silica/bin/silica, which here is the sandbox (silica-sandbox).
+Environment=HOME=/var/lib/silicalang
+Restart=always
+RestartSec=1
+
+# Room for thread-local storage in Silica's thread stacks: see deploy/thread-stack.c.
+Environment=LD_PRELOAD=/usr/local/lib/silicalang/thread-stack.so
+
+# When memory runs out, the submitted program goes (the sandbox marks it), not the server.
+MemoryMax=320M
+MemorySwapMax=768M
+OOMPolicy=continue
+TasksMax=512
+
+# The server needs its own files, a private /tmp for playground jobs, and loopback for Caddy.
+# ProtectKernelTunables and ProtectProc are left out: they cover parts of /proc, and then the
+# kernel refuses the sandbox a /proc of its own.
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

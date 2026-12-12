@@ -1,0 +1,46 @@
+#!/bin/bash
+# Runs one playground program. The server calls this as `silica run <program>`; it runs the real
+# CLI inside a sandbox made for this one run: no network, no view of the server's files or
+# processes, a read-only system, and a small /tmp that disappears afterwards.
+set -euo pipefail
+
+[ "$#" = 2 ] && [ "$1" = run ] || { echo "usage: silica run <program>" >&2; exit 64; }
+program="$2"
+case "$program" in
+  /tmp/silica-www/*[!0-9]*.silica) echo "unexpected program path" >&2; exit 64 ;;
+  /tmp/silica-www/?*.silica) ;;
+  *) echo "unexpected program path" >&2; exit 64 ;;
+esac
+
+sandbox=(
+  bwrap
+  --unshare-all --unshare-user --disable-userns --die-with-parent --new-session
+  --hostname playground
+  --clearenv
+  --setenv PATH /opt/silica/bin:/usr/bin
+  --setenv HOME /tmp
+  --setenv TMPDIR /tmp
+  --setenv LANG C
+  --setenv SILICA_HOME /opt/silica
+  --ro-bind /usr /usr
+  --symlink usr/bin /bin
+  --symlink usr/lib /lib
+  --symlink usr/lib64 /lib64
+  --ro-bind /etc/alternatives /etc/alternatives
+  --ro-bind /etc/ld.so.cache /etc/ld.so.cache
+  --ro-bind /opt/silica /opt/silica
+  --proc /proc
+  --dev /dev
+  --size 100663296 --tmpfs /tmp
+  --dir /tmp/silica-www
+  --ro-bind "$program" "$program"
+  --chdir /tmp/silica-www
+)
+
+# The server tells the visitor "timed out" at 60 seconds but leaves the program running, and runs
+# one program at a time. The kill at 62 is what frees the playground for the next one.
+exec timeout --signal=KILL 62 \
+  choom -n 900 -- \
+  nice -n 10 \
+  prlimit --fsize=50331648 --nproc=256 --core=0 -- \
+  "${sandbox[@]}" /opt/silica/bin/silica run "$program"

@@ -1,0 +1,18 @@
+---
+import { getEntry, render } from "astro:content";
+import DocLayout from "@/layouts/DocLayout.astro";
+
+const entry = (await getEntry("docs", "project-status"))!;
+const { Content, headings } = await render(entry);
+---
+
+<DocLayout
+  title="Project status"
+  heading={entry.data.title}
+  description={entry.data.description}
+  path="/project-status/"
+  headings={headings}
+>
+  <p slot="intro" class="mt-3 text-muted-foreground">Status as of {entry.data.updated}</p>
+  <Content />
+</DocLayout>

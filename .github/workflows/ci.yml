@@ -1,6 +1,6 @@
-# Pack the site, build the Silica HTTP server, and check pages plus the playground
+# Build and pack the site, build the Silica HTTP server, and check pages plus the playground
 # on each pull request. Uses the latest silica CLI and the latest released compiler
-# for Linux x86-64.
+# for Linux x86-64. A push to main that passes is then deployed to silicalang.org.
 #
 # A push to main fills the build cache that pull requests start from. `silica build`
 # checks by content what in server/.silica-build is still valid.
@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces a pull request's run, but never stops a deploy halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   site:
@@ -28,6 +29,20 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check out the extensions
+        # Their READMEs become the /extensions/ pages. The site build looks for them next to
+        # this repository.
+        run: |
+          for repo in $(sed -nE 's/.*repo: "(extension-[a-z-]+)".*/\1/p' web/src/data/extensions.ts); do
+            git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/$repo" "../$repo"
+          done
 
       - name: Install the silica CLI and the latest compiler
         run: |
@@ -58,9 +73,53 @@ jobs:
       - name: Pack, build and check the site
         run: bash scripts/ci.sh
 
+      - name: Package the release
+        if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: bash scripts/release.sh "$GITHUB_SHA" release.tar.gz
+
+      - name: Keep the release for the deploy
+        if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Save the build folder
         if: ${{ !cancelled() && steps.build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: server/.silica-build
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
+
+  # deploy/provision.sh sets up the other end. The key can run one command there,
+  # deploy/silicalang-deploy, which puts the previous release back if this one does not answer.
+  deploy:
+    name: Deploy to silicalang.org
+    needs: site
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Send the release to the server
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+        run: |
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          ssh -T -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            "deploy@$HOST" < release.tar.gz
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key"
