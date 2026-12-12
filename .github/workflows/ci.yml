@@ -1,0 +1,76 @@
+# Pack the site, build the Silica HTTP server, and check pages plus the playground
+# on each pull request. Uses the latest silica CLI and the latest released compiler,
+# on each platform a compiler is released for.
+#
+# A push to main fills the build cache that pull requests start from. `silica build`
+# checks by content what in server/.silica-build is still valid.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: Site (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-applesilicon
+            runner: macos-latest
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the silica CLI and the latest compiler
+        run: |
+          curl -fsSL https://github.com/Silica-Language-and-Compiler/silica-cli/releases/latest/download/install.sh | bash
+          echo "$HOME/.silica/bin" >> "$GITHUB_PATH"
+
+      - name: Show versions
+        run: silica version
+
+      - name: Fingerprint the toolchain
+        id: toolchain
+        run: |
+          sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+          compiler="$(silica version | awk '/^compiler:/ {print $2}')"
+          stdlib="$(silica version | awk '/^stdlib:/ {print $2}')"
+          hash="$({ sha "$(command -v silica)" "$compiler"; find "$stdlib" -type f | LC_ALL=C sort | while IFS= read -r f; do sha "$f"; done; } | sha | cut -d' ' -f1)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the build folder
+        id: build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: server/.silica-build
+          key: server-build-${{ matrix.platform }}-${{ steps.toolchain.outputs.hash }}-${{ hashFiles('server/**/*.silica', 'server/silica.bom') }}
+          restore-keys: |
+            server-build-${{ matrix.platform }}-${{ steps.toolchain.outputs.hash }}-
+
+      - name: Pack, build and check the site
+        run: bash scripts/ci.sh
+
+      - name: Save the build folder
+        if: ${{ !cancelled() && steps.build-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: server/.silica-build
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}

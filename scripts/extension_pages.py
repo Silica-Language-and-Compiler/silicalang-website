@@ -7,8 +7,10 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PUBLIC = os.path.join(HERE, "public")
-TREE = os.path.dirname(HERE)
+ROOT = os.path.dirname(HERE)
+PUBLIC = os.path.join(ROOT, "public")
+# Local silica-lang checkout (sibling extension-* repos). Missing in CI; those pages are skipped.
+TREE = os.path.dirname(ROOT)
 GITHUB = "https://github.com/Silica-Language-and-Compiler"
 
 # Short install name, repository folder. First in the menu is fs.

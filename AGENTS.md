@@ -9,15 +9,19 @@ the specification with the `silica` command:
     silica spec --minimal
     silica spec --section 5.2.1
 
-Build and run:
+Build and run from the repository root:
 
-    python3 pack_public.py
-    silica build .
-    silica run .
+    python3 scripts/pack_public.py
+    silica build server
+    silica run server
 
-The HTTP server is `dangerous_website.silica`. Static files live in `public/` and must be packed
-into `__ignore__site/` before a run. `POST /api/run` executes submitted Silica with `silica run`
+The HTTP server lives in `server/`. Static files live in `public/` and must be packed into
+`__ignore__site/` before a run. `POST /api/run` executes submitted Silica with `silica run`
 via `extension-process`.
+
+Check the same way CI does:
+
+    bash scripts/ci.sh
 
 Compiler errors print a code (E1055) and a section (`See specification: spec:sect3`): look up
 both before fixing.
