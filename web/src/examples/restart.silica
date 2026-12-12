@@ -1,5 +1,5 @@
-// A supervisor restarts a worker that crashes, and the program carries
-// on.
+// A supervisor restarts a stateful worker that crashes, and the program
+// carries on.
 //
 //   worker: 100 / 5 = 20, jobs done: 1
 //   worker: 100 / 4 = 25, jobs done: 2
@@ -11,6 +11,14 @@
 // state. That is why the job count begins again at 1. Silica programs
 // are designed this way: decide what each actor does, then who
 // restarts it.
+//
+// The actors:
+//
+//   worker    stateful: does the divisions and remembers how many
+//   workers   stateful: the supervisor, which keeps track of the worker
+//             and of how often it has been restarted
+//   on_crash  stateless: sends the new worker more jobs after a crash
+//   reporter  stateless: ignores the crash reports it is sent
 
 use Supervisor;
 
@@ -61,9 +69,9 @@ fn init(initial_state: int64) -> (
     end
 }
 
-// The supervisor tells this actor about each crash, after the restart.
-// The new worker has the old one's name, so it can be sent more jobs
-// straight away.
+// The supervisor tells this stateless actor about each crash, after the
+// restart. The new worker has the old one's name, so it can be sent
+// more jobs straight away.
 fn on_crash(_report: { child: actor_ref, child_id: atom, failure_reason: :normal | :language_error | :memory_fault | (:explicit, atom) | :noproc | :unknown, restarted: boolean, new_child: actor_ref }, state: int64) -> (:no_reply, int64) {
     sequence proc[concurrency, device_io]
         _: atom <- println("supervisor: the worker crashed and was restarted");

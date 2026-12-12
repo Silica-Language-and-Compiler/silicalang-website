@@ -1,4 +1,5 @@
-// Two actors that send each other messages until the count runs out.
+// Two stateless actors that send each other messages until the count
+// runs out.
 //
 //   ping 3
 //   pong 3
@@ -10,7 +11,14 @@
 //
 // `cast_registered(name, message)` sends a message to the actor
 // registered under that name and moves on without waiting. The two
-// actors share no memory: the count travels in the message.
+// actors share no memory: the count travels in the message, so neither
+// has anything to remember.
+//
+// The actors:
+//
+//   ping      stateless: passes the count to pong, or ends the program
+//   pong      stateless: sends the count back to ping, less one
+//   reporter  stateless: ignores the crash reports it is sent
 
 fn say(word: string, n: int64) -> atom {
     sequence proc[device_io]

@@ -30,10 +30,11 @@ export const EXAMPLE_GROUPS: { label: string; items: Example[] }[] = [
   {
     label: "Actors and supervisors",
     items: [
-      example("counter", "An actor", "State, changed by messages"),
-      example("messages", "Two actors", "Sending without waiting"),
-      example("restart", "A supervisor", "Restarting a crashed worker"),
-      example("countdown", "Countdown", "An actor driven by timers"),
+      example("counter", "An actor with call", "Stateful, replies"),
+      example("room", "An actor with cast", "Stateful, no reply"),
+      example("messages", "Two actors", "Stateless, sending by cast"),
+      example("restart", "A supervisor", "Restarts a stateful worker"),
+      example("countdown", "Countdown", "Stateful, driven by timers"),
     ],
   },
   {
