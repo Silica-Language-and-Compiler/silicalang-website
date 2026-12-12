@@ -1,0 +1,103 @@
+// A supervisor restarts a worker that crashes, and the program carries
+// on.
+//
+//   worker: 100 / 5 = 20, jobs done: 1
+//   worker: 100 / 4 = 25, jobs done: 2
+//   supervisor: the worker crashed and was restarted
+//   worker: 100 / 2 = 50, jobs done: 1
+//
+// The third job divides by zero. The worker has no code for that: it
+// crashes, alone, and its supervisor starts a new one from the initial
+// state. That is why the job count begins again at 1. Silica programs
+// are designed this way: decide what each actor does, then who
+// restarts it.
+
+use Supervisor;
+
+impl Workers for Supervisor;
+
+// The worker's state is how many jobs it has done. A negative job ends
+// the program.
+fn worker(job: int64, done: int64) -> (:no_reply, int64) {
+    case job < 0 of {
+        true -> {
+            sequence proc[concurrency]
+                _: boolean <- cast_exit(0)
+            produces
+                pure (:no_reply, done)
+            end
+        };
+        false -> {
+            sequence proc[device_io]
+                result: int64 <- 100 / job;
+                _: atom <- print("worker: 100 / ");
+                _: atom <- print_int64(job);
+                _: atom <- print(" = ");
+                _: atom <- print_int64(result);
+                _: atom <- print(", jobs done: ");
+                _: atom <- print_int64(done + 1);
+                _: atom <- println("")
+            produces
+                pure (:no_reply, done + 1)
+            end
+        }
+    }
+}
+
+// What the supervisor looks after. :permanent means "always restart
+// it", and :one_for_one means "restart only the child that crashed".
+// More than 3 restarts in 60 seconds and it gives up.
+fn init(initial_state: int64) -> (
+    { strategy: :one_for_one | :one_for_all | :rest_for_one, allowed_restart_count: int64, restarts_time_frame: int64 },
+    List[{ id: atom, agent_type: :worker | :supervisor, initial_state: int64, behavior: fn(msg: int64, state: int64) -> (:no_reply, int64), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)]
+) {
+    sequence proc[mem(normal)]
+        flags: { strategy: :one_for_one | :one_for_all | :rest_for_one, allowed_restart_count: int64, restarts_time_frame: int64 } <- { strategy: :one_for_one, allowed_restart_count: 3, restarts_time_frame: 60 };
+        children: List[{ id: atom, agent_type: :worker | :supervisor, initial_state: int64, behavior: fn(msg: int64, state: int64) -> (:no_reply, int64), restart: :permanent | :temporary | :transient, shutdown: int64, flavor: :plain | :dangerous, state_policy: state_policy }, mem(normal)] <- [
+            { id: :worker, agent_type: :worker, initial_state: initial_state, behavior: worker, restart: :permanent, shutdown: 0, flavor: :plain, state_policy: state_policy(:keep_state_area) }
+        ]
+    produces
+        pure (flags, children)
+    end
+}
+
+// The supervisor tells this actor about each crash, after the restart.
+// The new worker has the old one's name, so it can be sent more jobs
+// straight away.
+fn on_crash(_report: { child: actor_ref, child_id: atom, failure_reason: :normal | :language_error | :memory_fault | (:explicit, atom) | :noproc | :unknown, restarted: boolean, new_child: actor_ref }, state: int64) -> (:no_reply, int64) {
+    sequence proc[concurrency, device_io]
+        _: atom <- println("supervisor: the worker crashed and was restarted");
+        _: boolean <- cast_registered(:worker, 2 impl ActorMessage {});
+        _: boolean <- cast_registered(:worker, 0 - 1 impl ActorMessage {})
+    produces
+        pure (:no_reply, state)
+    end
+}
+
+// Every program with actors names one that receives crash reports, and
+// says how many memory regions each report lists. To read the report,
+// declare sequence proc[device_io] here and println it.
+fn reporter(_report: string, state: int64) -> (:no_reply, int64) {
+    (:no_reply, state)
+}
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        watcher: actor_ref <- spawn(0, on_crash, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        // Starting the supervisor calls init above and starts the worker.
+        sup: supervisor_ref <- spawn_registered_supervisor(Workers, 0, :workers, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: { tag: :child_started | :ok | :children | :count | :child_info | :error, child: actor_ref, status: atom, children: List[{ id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, mem(normal)], count: int64, child_info: { id: atom, agent_type: :worker | :supervisor, child: actor_ref, restart: :permanent | :temporary | :transient }, error: atom } <- call_supervisor(sup, { op: :set_report_sink, sink: watcher } impl SupervisorMessage {});
+        _: boolean <- cast_registered(:worker, 5 impl ActorMessage {});
+        _: boolean <- cast_registered(:worker, 4 impl ActorMessage {});
+        _: boolean <- cast_registered(:worker, 0 impl ActorMessage {});
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}

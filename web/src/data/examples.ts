@@ -22,7 +22,20 @@ const example = (id: string, title: string, hint: string): Example => ({
   source: files[`../examples/${id}.silica`],
 });
 
+/**
+ * Actors and supervisors come first, because that is how a Silica program is designed. The
+ * playground opens with the first example.
+ */
 export const EXAMPLE_GROUPS: { label: string; items: Example[] }[] = [
+  {
+    label: "Actors and supervisors",
+    items: [
+      example("counter", "An actor", "State, changed by messages"),
+      example("messages", "Two actors", "Sending without waiting"),
+      example("restart", "A supervisor", "Restarting a crashed worker"),
+      example("countdown", "Countdown", "An actor driven by timers"),
+    ],
+  },
   {
     label: "Basics",
     items: [
@@ -49,10 +62,6 @@ export const EXAMPLE_GROUPS: { label: string; items: Example[] }[] = [
       example("shapes", "Sum types", "Matching tagged tuples"),
       example("pipeline", "List pipeline", "map, filter and fold"),
     ],
-  },
-  {
-    label: "Concurrency",
-    items: [example("countdown", "Countdown", "An actor driven by timers")],
   },
 ];
 
