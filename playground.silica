@@ -1,0 +1,122 @@
+// Pure helpers for the playground: JSON answers, the argument of process@:spawn,
+// job paths under /tmp/silica-www, and the queue of waiting requests.
+
+use text;
+use process;
+
+export no_jobs/0;
+export push_job/2;
+export count_jobs/1;
+export take_job/1;
+export result_json/5;
+export bool_text/1;
+export spawn_arg/8;
+export job_src/1;
+export job_log/1;
+export work_dir/0;
+export silica_bin/1;
+export default_path/1;
+
+fn no_jobs() -> List[{ to: actor_ref, source: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        out: List[{ to: actor_ref, source: string }, mem(normal)] <- empty[{ to: actor_ref, source: string }, mem(normal)]()
+    produces
+        pure out
+    end
+}
+
+fn push_job(q: List[{ to: actor_ref, source: string }, mem(normal)], j: { to: actor_ref, source: string }) -> List[{ to: actor_ref, source: string }, mem(normal)] {
+    sequence proc[mem(normal)]
+        out: List[{ to: actor_ref, source: string }, mem(normal)] <- prepend[{ to: actor_ref, source: string }, mem(normal)](j, q)
+    produces
+        pure out
+    end
+}
+
+fn count_jobs(q: List[{ to: actor_ref, source: string }, mem(normal)]) -> int64 {
+    case q of {
+        []: List[{ to: actor_ref, source: string }, mem(normal)] -> 0;
+        [_j: { to: actor_ref, source: string }, rest: List[{ to: actor_ref, source: string }, mem(normal)]] -> 1 + count_jobs(rest)
+    }
+}
+
+// The queue is newest-first; take the oldest (the last cell).
+fn take_job(q: List[{ to: actor_ref, source: string }, mem(normal)]) -> :empty | (:next, { to: actor_ref, source: string }, List[{ to: actor_ref, source: string }, mem(normal)]) {
+    case q of {
+        []: List[{ to: actor_ref, source: string }, mem(normal)] -> :empty;
+        [j: { to: actor_ref, source: string }, rest: List[{ to: actor_ref, source: string }, mem(normal)]] -> case rest of {
+            []: List[{ to: actor_ref, source: string }, mem(normal)] -> (:next, j, no_jobs());
+            [_h: { to: actor_ref, source: string }, _t: List[{ to: actor_ref, source: string }, mem(normal)]] -> case take_job(rest) of {
+                :empty -> :empty;
+                (:next, oldest: { to: actor_ref, source: string }, kept: List[{ to: actor_ref, source: string }, mem(normal)]) -> (:next, oldest, push_job(kept, j))
+            }
+        }
+    }
+}
+
+fn bool_text(b: boolean) -> string {
+    case b of {
+        true -> "true";
+        false -> "false"
+    }
+}
+
+fn result_json(ok: boolean, status: int64, output: string, timed_out: boolean, error: string) -> string {
+    concat("{\"ok\":", concat(bool_text(ok), concat(",\"status\":", concat(text@int_text(status), concat(",\"output\":", concat(text@json_string(output), concat(",\"timed_out\":", concat(bool_text(timed_out), concat(",\"error\":", concat(text@json_string(error), "}\n")))))))))
+}
+
+fn work_dir() -> string {
+    "/tmp/silica-www"
+}
+
+fn job_src(n: int64) -> string {
+    concat(work_dir(), concat("/", concat(text@int_text(n), ".silica")))
+}
+
+fn job_log(n: int64) -> string {
+    concat(work_dir(), concat("/", concat(text@int_text(n), ".out")))
+}
+
+fn silica_bin(home: string) -> string {
+    concat(home, "/.silica/bin/silica")
+}
+
+fn default_path(home: string) -> string {
+    concat(concat(home, "/.silica/bin"), ":/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin")
+}
+
+fn cons_s(h: string, t: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        out: List[string, mem(normal)] <- prepend[string, mem(normal)](h, t)
+    produces
+        pure out
+    end
+}
+
+fn empty_s() -> List[string, mem(normal)] {
+    sequence proc[mem(normal)]
+        out: List[string, mem(normal)] <- empty[string, mem(normal)]()
+    produces
+        pure out
+    end
+}
+
+fn env_line(name: string, value: string, rest: List[string, mem(normal)]) -> List[string, mem(normal)] {
+    case length_bytes(value) == 0 of {
+        true -> rest;
+        false -> cons_s(concat(name, concat("=", value)), rest)
+    }
+}
+
+fn sh_cmd(silica: string, src: string, log: string) -> string {
+    concat("'", concat(silica, concat("' run '", concat(src, concat("' > '", concat(log, "' 2>&1"))))))
+}
+
+// process@:spawn pack: path, flags, descriptors, nargs, argv..., env...
+// /bin/bash -c '...silica run src > log 2>&1' so the CLI's progress and the program's
+// prints land in the log even when posix_spawn file actions on a CLOEXEC fd would not.
+fn spawn_arg(silica: string, src: string, log: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string) -> string {
+    env0: List[string, mem(normal)] <- env_line("LANG", "C", env_line("TMPDIR", "/tmp", env_line("SILICA_STDLIB", stdlib, env_line("SILICA_COMPILER", compiler, env_line("SILICA_HOME", silica_home, env_line("HOME", home, env_line("PATH", path, empty_s())))))));
+    argv: List[string, mem(normal)] <- cons_s("/bin/bash", cons_s("i", cons_s("0=-1", cons_s("3", cons_s("bash", cons_s("-c", cons_s(sh_cmd(silica, src, log), env0)))))));
+    process@pack(argv)
+}
