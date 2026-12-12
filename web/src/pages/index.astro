@@ -55,6 +55,7 @@ const platforms = [
   ["Linux", "AArch64"],
   ["Linux", "x86-64"],
   ["ESP32-S3", "No OS, cross-compiled"],
+  ["ST Nucleo", "STM32 L476RG, no OS"],
 ];
 ---
 
@@ -99,16 +100,23 @@ const platforms = [
   </section>
 
   <section aria-label="Platforms" class="mx-auto mt-20 max-w-6xl px-4 sm:px-6">
-    <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border bg-border lg:grid-cols-4">
+    <dl class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border bg-border lg:grid-cols-5">
       {
         platforms.map(([name, detail]) => (
-          <div class="bg-background px-5 py-4">
+          <div class="bg-background px-5 py-4 last:odd:col-span-2 lg:last:odd:col-span-1">
             <dt class="font-medium">{name}</dt>
             <dd class="text-sm text-muted-foreground">{detail}</dd>
           </div>
         ))
       }
     </dl>
+    <p class="mt-4 text-sm leading-relaxed text-muted-foreground">
+      The server behind this website and its playground is written in Silica too.{" "}
+      <a
+        href={`${GITHUB}/silicalang-website/tree/main/server`}
+        class="text-foreground underline underline-offset-4 hover:text-primary"
+      >Read the source</a>.
+    </p>
   </section>
 
   <section class="mx-auto mt-24 max-w-6xl px-4 sm:px-6">
