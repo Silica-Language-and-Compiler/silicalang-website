@@ -30,7 +30,7 @@ The first playground run compiles a program, so it can take tens of seconds. Run
 | `scripts/pack_public.py` | Turns `public/` into `__ignore__site/*.sildat` |
 | `scripts/extension_pages.py` | Renders sibling extension READMEs |
 | `scripts/ci.sh` | Pack, build, start the server, and check pages plus `/api/run` |
-| `.github/workflows/ci.yml` | Runs `scripts/ci.sh` on macOS and Linux |
+| `.github/workflows/ci.yml` | Runs `scripts/ci.sh` on Linux x86-64 |
 
 Silica has no file API: pages are read through `(:store)` carriers on the packed backings, the same way as `silica-examples/complex-web-server`.
 
