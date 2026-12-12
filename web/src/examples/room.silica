@@ -1,0 +1,77 @@
+// A stateful actor that receives casts: a room that counts the people
+// in it.
+//
+//   people in the room: 1
+//   people in the room: 2
+//   people in the room: 1
+//   closing with 1 inside
+//
+// `cast(actor, message)` sends a message and moves on without waiting
+// for an answer.
+//
+// The actors:
+//
+//   room      stateful: remembers how many people are inside
+//   reporter  stateless: ignores the crash reports it is sent
+
+// The behavior. It returns (:no_reply, next state), so this actor is
+// used with `cast`. The next state comes back as `people` when the
+// next message arrives.
+fn room(event: :enter | :leave | :close, people: int64) -> (:no_reply, int64) {
+    case event of {
+        :enter -> (:no_reply, show(people + 1));
+        :leave -> (:no_reply, show(people - 1));
+        :close -> (:no_reply, close(people))
+    }
+}
+
+// Prints the count and returns it.
+fn show(people: int64) -> int64 {
+    sequence proc[device_io]
+        _: atom <- print("people in the room: ");
+        _: atom <- print_int64(people);
+        _: atom <- println("")
+    produces
+        pure people
+    end
+}
+
+// Prints the last count and ends the program.
+fn close(people: int64) -> int64 {
+    sequence proc[concurrency, device_io]
+        _: atom <- print("closing with ");
+        _: atom <- print_int64(people);
+        _: atom <- println(" inside");
+        _: boolean <- cast_exit(0)
+    produces
+        pure people
+    end
+}
+
+// Every program with actors names one that receives crash reports, and
+// says how many memory regions each report lists. Nothing crashes
+// here, so this one ignores them.
+fn reporter(_report: string, state: int64) -> (:no_reply, int64) {
+    (:no_reply, state)
+}
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        // Start the actor with the state 0, then send it four messages.
+        r: actor_ref <- spawn(0, room, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(r, :enter impl ActorMessage {});
+        _: boolean <- cast(r, :enter impl ActorMessage {});
+        _: boolean <- cast(r, :leave impl ActorMessage {});
+        _: boolean <- cast(r, :close impl ActorMessage {});
+        // The actor runs on its own. This waits until it calls cast_exit.
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}

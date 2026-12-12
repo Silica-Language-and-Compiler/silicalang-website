@@ -1,5 +1,5 @@
-// A countdown driven by timers: an actor prints 5, 4, 3, 2, 1 half a second apart, then "Liftoff!"
-// with the time that passed.
+// A countdown driven by timers: a stateful actor prints 5, 4, 3, 2, 1 half a second
+// apart, then "Liftoff!" with the time that passed.
 //
 //   5...
 //   4...
@@ -13,6 +13,11 @@
 // `monotonic_time` returns nanoseconds on a clock that never goes backwards, which is the right
 // clock for measuring elapsed time.
 //
+// The actors:
+//
+//   countdown  stateful: remembers how many numbers are left and when it started
+//   reporter   stateful: counts the crash reports it is sent, and does nothing else with them
+//
 //   silica run countdown
 
 // How many memory regions to dump when an actor fails (none here).
@@ -21,7 +26,7 @@ fn region_dump_limit() -> int64 {
 }
 
 // The compiler requires every program that spawns actors to register a failure reporter first
-// (spec §15.4.13.4). This one counts the reports and ignores them.
+// (spec §15.4.13.4). This one counts the reports and does nothing else with them.
 fn reporter(_report: string, state: int64) -> (:no_reply, int64) {
     (:no_reply, state + 1)
 }

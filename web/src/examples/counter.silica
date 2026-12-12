@@ -1,4 +1,4 @@
-// An actor: a counter that keeps its own state and answers messages.
+// A stateful actor that answers calls: a counter that keeps a total.
 //
 //   counter: 5
 //   counter: 12
@@ -8,11 +8,16 @@
 // message and its current state to its next state. Nothing else can
 // read or change that state: the only way to reach an actor is to send
 // it a message, and it handles one message at a time.
+//
+// The actors:
+//
+//   counter   stateful: remembers the total so far
+//   reporter  stateless: ignores the crash reports it is sent
 
 // The behavior. It returns (:reply, answer, next state), so this actor
 // is used with `call`, which waits for the answer. An actor that
 // returns (:no_reply, next state) is used with `cast`, which does not
-// wait: see the "Two actors" example.
+// wait: see the "An actor with cast" example.
 fn counter(amount: int64, total: int64) -> (:reply, int64, int64) {
     (:reply, total + amount, total + amount)
 }
