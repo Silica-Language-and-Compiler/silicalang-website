@@ -10,6 +10,8 @@
 		X-Frame-Options DENY
 		-Server
 	}
+	# The short address of the installer. A redirect, so it is always the latest release's script.
+	redir /install.sh https://github.com/Silica-Language-and-Compiler/silica-cli/releases/latest/download/install.sh 302
 	# Build files carry a hash of their content in their name, so a name never changes meaning.
 	header /_astro/* {
 		match status 200 304

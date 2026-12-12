@@ -3,7 +3,8 @@ import { EXTENSIONS } from "./extensions.ts";
 export const GITHUB = "https://github.com/Silica-Language-and-Compiler";
 export const DOCS = "https://silica-language-and-compiler.github.io/silica";
 export const SPEC = `${GITHUB}/silica/blob/main/compiler/design_documents/silica-specification.md`;
-export const INSTALL = `curl -fsSL ${GITHUB}/silica-cli/releases/latest/download/install.sh | bash`;
+/** deploy/Caddyfile redirects /install.sh to the latest silica-cli release. */
+export const INSTALL = "curl -fsSL https://silicalang.org/install.sh | bash";
 
 export interface NavLink {
   title: string;
