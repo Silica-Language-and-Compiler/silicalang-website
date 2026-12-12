@@ -1,7 +1,7 @@
 // silicalang.org: a static site and a playground, served by Silica.
 //
-//   $ python3 silicalang-website/pack_public.py
-//   $ silica run silicalang-website
+//   $ python3 scripts/pack_public.py
+//   $ silica run server
 //
 // Listens on 127.0.0.1:8080. POST /api/run with a Silica program as the body; the playground
 // writes it under /tmp/silica-www, starts `silica run` through extension-process, and answers
@@ -41,7 +41,7 @@ fn site_dir() -> string {
 }
 
 fn site_dir_parent() -> string {
-    "silicalang-website/__ignore__site/"
+    "../__ignore__site/"
 }
 
 fn manifest_capacity() -> int64 {
@@ -410,7 +410,7 @@ fn atom_text(a: atom) -> string {
 }
 
 fn on_page_failed(etag: string, why: atom, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
-    _: atom <- say(concat("could not read the page ", concat(etag, ".sildat; run pack_public.py again")));
+    _: atom <- say(concat("could not read the page ", concat(etag, ".sildat; run scripts/pack_public.py again")));
     _: boolean <- fail_all(site@waiting_for(st.cache.waiters, etag), concat("The page could not be read from disk: ", atom_text(why)));
     with_cache(st, { pages: st.cache.pages, waiters: site@not_waiting_for(st.cache.waiters, etag) })
 }
@@ -436,7 +436,7 @@ fn boot_failed(st: { io: { dir: string, fallback: int64, booted: boolean, lst: d
             with_io(st, { dir: site_dir_parent(), fallback: 1, booted: false, lst: st.io.lst, srv: st.io.srv, started: st.io.started })
         };
         false -> {
-            _: atom <- say("no site to serve: run `python3 silicalang-website/pack_public.py` first");
+            _: atom <- say("no site to serve: run `python3 scripts/pack_public.py` first");
             _: boolean <- leave(1);
             st
         }

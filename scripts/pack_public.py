@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Packs silicalang-website/public/ into Silica storage backings that the server reads at run time.
 
+Run from the repository root or as `python3 scripts/pack_public.py`.
+
 Silica has no files, paths or directories (transport_serialization_design.md §6.8): a program reads
 bytes only through a storage carrier, a `(:store)` log on a `(:backing, path, capacity, retention)`
 file ending in `.sildat`. So every file in public/ is turned into one such log, and the server opens
@@ -64,8 +66,9 @@ TYPES = {
 BINARY_EXTS = {".png", ".ico", ".webp", ".jpg", ".jpeg", ".gif"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PUBLIC = os.path.join(HERE, "public")
-SITE = os.path.join(HERE, "__ignore__site")
+ROOT = os.path.dirname(HERE)
+PUBLIC = os.path.join(ROOT, "public")
+SITE = os.path.join(ROOT, "__ignore__site")
 
 
 def crc32c_table():
