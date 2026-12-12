@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Project Status · Silica Language and Compiler</title>
+  <meta name="description" content="Where the Silica-based projects stand">
+  <meta property="og:title" content="Project Status">
+  <meta property="og:description" content="Where the Silica-based projects stand">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://silicalang.org/project-status/">
+  <meta property="og:image" content="/silica_icon_small.png">
+  <meta name="twitter:card" content="summary">
+  <link rel="canonical" href="https://silicalang.org/project-status/">
+  <link rel="icon" href="/silica_icon_small.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+  <link rel="stylesheet" href="/assets/css/silica.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+    <div class="site-header-in">
+      <a class="site-logo" href="/">Silica Language and Compiler</a>
+      <nav class="site-nav" aria-label="Site">
+        <details class="nav-links">
+          <summary>Links</summary>
+          <div class="nav-links-menu">
+            <a href="https://github.com/Silica-Language-and-Compiler/silica">Silica</a>
+            <a href="https://github.com/Silica-Language-and-Compiler/The-Tao-of-Silica">The Tao</a>
+            <a href="https://github.com/Silica-Language-and-Compiler/silica-cli">CLI</a>
+            <a href="https://github.com/Silica-Language-and-Compiler/silica-examples">Examples</a>
+            <a href="https://github.com/Silica-Language-and-Compiler/project-bees">BEES</a>
+            <a href="https://github.com/Silica-Language-and-Compiler/to-silica">to-silica</a>
+          </div>
+        </details>
+        <details class="nav-links">
+          <summary>Extensions</summary>
+          <div class="nav-links-menu">
+            <a href="/extensions/fs/">fs</a>
+            <a href="/extensions/io/">io</a>
+            <a href="/extensions/process/">process</a>
+            <a href="/extensions/path/">path</a>
+            <a href="/extensions/math/">math</a>
+            <a href="/extensions/test/">test</a>
+            <a href="/extensions/example/">example</a>
+            <a href="/extensions/fs-touch/">fs-touch</a>
+          </div>
+        </details>
+        <a href="https://silica-language-and-compiler.github.io/silica/">Docs</a>
+        <a href="/playground.html">Playground</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="site-main">
+    <div class="site-layout">
+      <aside class="toc" id="toc" hidden>
+        <p class="toc-title">On this page</p>
+        <nav class="toc-nav" id="toc-nav" aria-label="On this page"></nav>
+      </aside>
+      <div class="content" id="content">
+        <h1>Where the Silica-based projects stand</h1>
+        <p><em>Status as of 2026-11-23.</em></p>
+        <blockquote>
+          <p><strong>Pre-release.</strong> Silica, BEES and to-silica are all pre-release. None of them has had a first release yet. A security review has been done, and the interfaces, wire contracts and file formats are stabilized, though they may see minor changes in the future. Try it, build on it for experiments, and tell us what breaks, but do not deploy it where failure matters.</p>
+        </blockquote>
+        <p>This page is an update, from the Silica Steering Committee, on where the Silica-based projects it oversees stand. The committee works through the <a href="https://github.com/Silica-Language-and-Compiler">Silica-Language-and-Compiler</a> GitHub organization, whose website this is, and which is responsible for overseeing the Silica language and its standard components: the compiler, BEES, the transpilers, the book, and the CLI and examples repos. Everything below is public there. This is an overview; the repos have the details.</p>
+        <p>Two highlights for people who work with the BEAM:</p>
+        <ul>
+          <li><strong><code>:etf</code> over Bluetooth LE.</strong> A Silica program on an ESP32-S3 sends Erlang External Term Format frames over Bluetooth LE to a Silica program on a Mac, and gets replies. These are the same bytes <code>term_to_binary</code> produces, so the terms a microcontroller sends over its radio are ones a BEAM node already understands. The carrier has the same contract on the board and on the Mac, in either role (central or peripheral), and the same frames also travel over USB, UART, TCP and the ESP32-S3’s Wi-Fi.</li>
+          <li><strong>Talking to BEAM nodes.</strong> BEES speaks standard Erlang distribution: EPMD, the version 6 handshake, cookie authentication, and TLS compatible with <code>inet_tls_dist</code>. A Silica node connects to stock OTP 27 and 28 nodes and exchanges messages with them in both directions, on one machine or between a Mac and a Linux box across a real network. Separately, Silica programs exchange plain <code>:etf</code> frames with Erlang peers over TCP and USB, with no distribution layer at all.</li>
+        </ul>
+
+        <h2 id="silica">Silica</h2>
+        <p><a href="https://github.com/Silica-Language-and-Compiler/silica">Silica</a> is a systems language with actors, supervision and message passing in the BEAM tradition. Memory is region-based, there is no GC, and the compiler is written in Silica and builds itself.</p>
+        <p><strong>Where it runs</strong></p>
+        <ul>
+          <li>Hosted: macOS on Apple Silicon, Linux on AArch64, Linux on x86-64. The compiler reaches a fixed point on each.</li>
+          <li>Boards with no OS: the ESP32-S3, and the STM32 Nucleo L476RG. On the Nucleo, programs can encode and decode <code>:etf</code> in memory and drive the UART through device actors, but there are no carriers yet, so no links.</li>
+        </ul>
+        <p><strong>What you can do with it today</strong></p>
+        <ul>
+          <li>Actors, supervisors (including nested ones) and the usual Silica effect and memory rules, on all the targets above.</li>
+          <li>Encode and decode to and from Erlang’s External Term Format. <code>:etf</code> is the only wire format that exists so far. Tuples, records (as ETF maps), lists, atoms and other types round-trip, and the output is checked against <code>term_to_binary</code> on the Erlang side. CBOR, JSON and similar are designed, not built.</li>
+          <li>Carriers declared with a <code>carried_on</code> line: TCP, UDP, serial, and an in-memory or file-backed log (“storage carrier”) on the hosted targets. TCP includes mutual TLS in an example, though TLS is not part of the language.</li>
+          <li>Examples under supervision, all over <code>:etf</code> and <code>:tcp</code>: a five-node full mesh, a six-spoke hub-and-spoke, and two hub-and-spoke groups joined by one link. These run as separate OS processes on one machine over loopback. A Mac and a Linux x86-64 machine have also run against each other over a direct TCP connection across the Internet, and Silica and Erlang nodes have exchanged the same frames.</li>
+        </ul>
+        <p><strong>Physical links</strong></p>
+        <table>
+          <thead>
+            <tr><th>Link</th><th>State</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Ethernet</td><td>TCP and UDP, bound to an interface, on the three hosted targets.</td></tr>
+            <tr><td>Wi-Fi</td><td>Hosted: TCP and UDP on the three hosted targets; real Wi-Fi hardware has been exercised on a Raspberry Pi (<code>wlan0</code>). ESP32-S3: TCP over the chip’s own radio (<code>carried_on lan: (:tcp) (:wifi, 0);</code>), dialling and listening, carrying <code>:etf</code> frames with the 4-byte length prefix <code>gen_tcp</code> <code>{packet, 4}</code> uses. No UDP on the board yet.</td></tr>
+            <tr><td>Serial / UART</td><td>Works on the ESP32-S3 (UART1) and as a serial carrier on the hosted targets.</td></tr>
+            <tr><td>USB</td><td>The ESP32-S3’s USB-Serial-JTAG link to a Mac works, with Silica and Erlang peers.</td></tr>
+            <tr><td>Bluetooth LE</td><td>A <code>(:ble_gatt)</code> carrier works on the Mac and on the ESP32-S3, in both roles, carrying <code>:etf</code> frames between board and Mac. Not on Linux yet.</td></tr>
+            <tr><td>LoRa or other radio</td><td>Nothing yet.</td></tr>
+          </tbody>
+        </table>
+        <p>Some cautions. On the ESP32-S3, Silica’s bare-metal runtime owns the chip and its actors run on one core, while Espressif’s radio libraries (the Wi-Fi and Bluetooth controllers, NimBLE and lwIP) run as its guests on the other core. Silica does not have its own radio driver, since the radio’s registers are undocumented. In the latest two-radio demo, Bluetooth ran 15 of 15 links but Wi-Fi only 1 of 15 before the board ran out of heap. That is an open item. Plain TCP carries no authentication or encryption, and the repo says so.</p>
+        <p>Where to look: the <a href="https://github.com/Silica-Language-and-Compiler/silica">README</a>, the <a href="https://github.com/Silica-Language-and-Compiler/silica/blob/main/ROADMAP.md">ROADMAP</a>, and <code>compiler/design_documents/transport_hosted_status.md</code> and <code>transport_ble_plan.md</code> for the link-by-link status.</p>
+
+        <h2 id="project-bees">project-bees</h2>
+        <p><a href="https://github.com/Silica-Language-and-Compiler/project-bees">BEES</a> is a transport and core management extension for Silica, written in Silica, that adds what the language itself leaves out. That includes Erlang distribution and mutual TLS, balancing actors across cores, and other BEAM behaviours. It leverages the full set of transport behaviours Silica provides. Any network topology you can build in Silica, such as a full mesh, hub and spoke, or linked hubs, you can build in BEES. On top of that it is the platform that BEAM-language applications are transpiled onto (the transpilers are in to-silica, below), where BEAM processes become Silica actors and the result runs as native code at the chip’s full speed. It is not a BEAM emulator, and it does not load <code>.beam</code> files.</p>
+        <p>What is there now:</p>
+        <ul>
+          <li>Each BEES application chooses one of two modes, BEAM mode or SEMP mode. A node never runs both, because a network is only as secure as its least secure node.
+            <ul>
+              <li><strong>BEAM mode</strong> is standard Erlang distribution (EPMD, cookie authentication, <code>inet_tls_dist</code>-compatible TLS). It has been tested live against stock OTP 27 and 28 nodes, including across machines.</li>
+              <li><strong>SEMP mode</strong> is a secure overlay that keeps the Erlang way of calling functions on other nodes but replaces how nodes find each other, prove who they are and decide what they may do. A SEMP node runs TRUST, TEMPUS, or both as a bridge between them.
+                <ul>
+                  <li><strong>TRUST</strong> is for nodes that stay up, such as servers and services whose certificates are known ahead of time. Every connection is mutual TLS 1.3, peers must be on each other’s whitelists, and nothing is allowed unless granted per peer and per function. Each call is its own short connection, with tokens making repeated calls quick, so there is no full mesh. A refused peer learns nothing, and peers that misbehave are scored and can be quarantined. A TRUST example is built: five nodes in a full mesh. In theory any network topology can be built with TRUST, since any topology is possible in Silica.</li>
+                  <li><strong>TEMPUS</strong> is for nodes that come and go, such as devices at the edge, which cannot be listed ahead of time. A sentinel admits a node on a short-lived signed token plus proof of the node’s own key, and admitted nodes find each other by gossip sampling instead of a directory. Most of TEMPUS is built, with example clients in Python, Kotlin, Swift and Silica, and C# and Rust clients being written now.</li>
+                  <li><strong>A bridge</strong> runs both. Edge nodes reach stable services through it, and from there TRUST’s rules apply: TEMPUS decides who may be a member, and TRUST decides what a member may do.</li>
+                </ul>
+              </li>
+            </ul>
+          </li>
+          <li>A balancer that moves actors between cores the way the BEAM balances run queues, using <code>migrate_actor</code>. It is trialled on the three hosted targets, and an ESP32-S3 version of the example exists.</li>
+        </ul>
+        <p>Still being developed for a full and complete BEES extension: TEMPUS configuration improvements and churn and soak measurements; the OTP <code>gen</code> call and cast protocol, so compiled code can call <code>gen_server</code>s on OTP nodes and the other way round; sending a node’s logs through the storage carrier; reading <code>bees.config</code> at boot instead of at build time; TLS and transport on the boards, starting with the ESP32-S3; and work stealing in the balancer. <code>development-plan/roadmap.md</code> has the detail.</p>
+
+        <h2 id="to-silica">to-silica</h2>
+        <p><a href="https://github.com/Silica-Language-and-Compiler/to-silica">to-silica</a> is where the language-to-Silica transpilers live. Each transpiler has two halves. The source side, the sender, is written by the language’s owners, in any language they like: it parses their source, lowers their language’s own semantics, and sends the program as frames over TCP under a published contract. The Silica side, the sink, is one shared Silica application that checks the frames and writes Silica. The people who know a language best handle its semantics, and every language lands on the same back end.</p>
+        <ul>
+          <li>Erlang, Elixir and Gleam senders exist as proofs of concept. They are templates and a working starting point for those languages’ owners, not finished transpilers. Their two example programs each, with supervisors, convert with no gaps and were checked call by call against the original language. Haskell is only a reserved directory so far.</li>
+          <li>Converted programs can run as nodes on BEES in its standard distribution mode. Three-node and five-node complete meshes exist in Erlang, Elixir and Gleam. A six-node mesh of Erlang, Elixir, Gleam and one hand-written Silica node ran on one Mac, with all thirty requests answered.</li>
+          <li>It converts a subset, not whole programs. <code>APP_GAPS.md</code> lists what real applications ran into, and <code>HOWTO_language_creators.md</code> is the guide for a language owner who wants to write a sender.</li>
+        </ul>
+
+        <h2 id="silica-cli">silica-cli</h2>
+        <p><a href="https://github.com/Silica-Language-and-Compiler/silica-cli">silica-cli</a> is the <code>silica</code> command. It builds and runs Silica programs with one command, with no Makefile to copy and no compiler to build. One <code>curl</code> line installs it, and it downloads the latest released compiler, the specification and the standard library for your machine.</p>
+        <ul>
+          <li>Unlike the projects above, it has releases: v0.1.8 is the latest. Every merge to <code>main</code> that passes the tests is released, and <code>silica update</code> updates the CLI itself along with every installed compiler.</li>
+          <li>It runs on macOS on Apple Silicon, Linux on AArch64 and Linux on x86-64, and CI tests it on all three. With <code>--target</code> it cross-compiles, including for the ESP32-S3, where the build stops at assembly for the board’s own toolchain.</li>
+          <li><code>silica spec</code> tells AI coding agents where the installed specification is and how to use it.</li>
+        </ul>
+
+        <h2 id="silica-examples">silica-examples</h2>
+        <p><a href="https://github.com/Silica-Language-and-Compiler/silica-examples">silica-examples</a> holds small, runnable Silica programs, each one a folder that <code>silica run</code> builds and runs. They range from first programs to actors, timers, supervisors, network servers and storage carriers. Every pull request builds, runs and checks each example on the three hosted platforms, with the latest CLI and the latest released compiler, and new examples are welcome.</p>
+
+        <h2 id="the-tao-of-silica">The Tao of Silica</h2>
+        <p><a href="https://github.com/Silica-Language-and-Compiler/The-Tao-of-Silica">The Tao of Silica: Building a Society of Actors</a> is a book, written for people rather than compilers, about the path that led to Silica and the ideas behind it. Part I asks why Silica exists and tells how it got here. Part II sets out the ten principles the language is built on:</p>
+        <ul>
+          <li>Hide Nothing</li>
+          <li>Say What You Do</li>
+          <li>Share Nothing</li>
+          <li>Fail Gently, Never Silently</li>
+          <li>Leave Nothing to Chance</li>
+          <li>One Way to Do Each Thing</li>
+          <li>Make Danger Visible</li>
+          <li>Refuse the Almost Right</li>
+          <li>Respect the Machine</li>
+          <li>Speak Across Every Boundary</li>
+        </ul>
+        <p>It is a work in progress. Draft PDFs are attached to the repo’s <a href="https://github.com/Silica-Language-and-Compiler/The-Tao-of-Silica/releases">releases</a>, and the LaTeX source is in the repo.</p>
+
+        <h2 id="what-we-would-like-from-you">What we would like from you</h2>
+        <p>If you build for the BEAM and some of this looks useful, or wrong, tell us. We would especially like to hear which of the missing links or wire formats would matter to you, and what you would expect an Erlang node to be able to do with a Silica one. If you maintain a BEAM language, the sender for it is the part we hope you will write, and the proofs of concept are there to start from.</p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-in">
+      <p class="footer-motto">Secure by default at compile time &mdash; fail soft, never fail silent</p>
+      <p class="footer-meta">
+        <a href="https://github.com/Silica-Language-and-Compiler">GitHub organization</a> &middot;
+        <a href="https://silica-language-and-compiler.github.io/silica/">Silica documentation</a> &middot;
+        <a href="https://github.com/Silica-Language-and-Compiler/silica/blob/main/CONTRIBUTING.md">Contributing</a>
+      </p>
+    </div>
+  </footer>
+  <script src="/assets/js/site.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,989 @@
+// silicalang.org: a static site and a playground, served by Silica.
+//
+//   $ python3 silicalang-website/pack_public.py
+//   $ silica run silicalang-website
+//
+// Listens on 127.0.0.1:8080. POST /api/run with a Silica program as the body; the playground
+// writes it under /tmp/silica-www, starts `silica run` through extension-process, and answers
+// with JSON of the program's output.
+//
+// Named dangerous_ because it starts TCP and store carriers and FFI workers (E4021).
+module dangerous_website;
+
+use wireframe;
+use Carrier;
+use storelog;
+use wire_etf;
+use dangerous_store;
+use dangerous_store_backing_carrier;
+use dangerous_tcp_carrier;
+use text;
+use http;
+use site;
+use playground;
+use process;
+use dangerous_process;
+use io;
+use dangerous_io;
+use fs;
+use dangerous_fs;
+
+fn region_dump_limit() -> int64 {
+    0
+}
+
+fn listen_address() -> string {
+    "listen:8080"
+}
+
+fn site_dir() -> string {
+    "__ignore__site/"
+}
+
+fn site_dir_parent() -> string {
+    "silicalang-website/__ignore__site/"
+}
+
+fn manifest_capacity() -> int64 {
+    65536
+}
+
+fn manifest_ttl_ns() -> int64 {
+    1000000000
+}
+
+fn cache_max_pages() -> int64 {
+    16
+}
+
+fn cache_max_bytes() -> int64 {
+    262144
+}
+
+fn window() -> int64 {
+    8
+}
+
+fn max_source() -> int64 {
+    32768
+}
+
+fn max_queue() -> int64 {
+    4
+}
+
+fn run_timeout_ns() -> int64 {
+    60000000000
+}
+
+fn poll_ms() -> uint64 {
+    n: uint64 <- 250;
+    n
+}
+
+fn say(s: string) -> atom {
+    sequence proc[device_io]
+        o: atom <- println(s)
+    produces
+        pure o
+    end
+}
+
+fn now_ns() -> int64 {
+    sequence proc[concurrency]
+        t: int64 <- monotonic_time()
+    produces
+        pure t
+    end
+}
+
+fn leave(code: int64) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast_exit(code)
+    produces
+        pure r
+    end
+}
+
+fn me() -> actor_ref {
+    sequence proc[concurrency]
+        a: actor_ref <- self()
+    produces
+        pure a
+    end
+}
+
+fn respond(to: actor_ref, status: int64, note: string, response: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(to, (:respond, status, note, response) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn tell_car(car: dangerous_actor_ref, m: :close | (:read, int64) | (:credit, int64)) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(car, m impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn ask_process(op: atom, id: int64, arg: string) -> boolean {
+    process@request(op, me(), id, arg)
+}
+
+fn ask_io(op: atom, id: int64, a: int64, b: int64, text: string) -> boolean {
+    io@request(op, me(), id, a, b, text)
+}
+
+fn ask_fs(op: atom, id: int64, a: int64, b: int64, path: string) -> boolean {
+    fs@request(op, me(), id, a, b, 0, path)
+}
+
+fn json_ok(to: actor_ref, status: int64, output: string, timed_out: boolean) -> boolean {
+    respond(to, 200, "playground", http@response(200, "application/json", "Cache-Control: no-store\r\n", playground@result_json(true, status, output, timed_out, ""), false))
+}
+
+fn json_err(to: actor_ref, http_status: int64, message: string) -> boolean {
+    respond(to, http_status, "playground", http@response(http_status, "application/json", "Cache-Control: no-store\r\n", playground@result_json(false, 0 - 1, "", false, message), false))
+}
+
+// ==== loader (one .sildat backing) ====
+
+fn decoded(body: string) -> (:ok, string) | (:rejected, atom) {
+    sequence proc[mem(normal), transport]
+        r: (:ok, string) | (:rejected, atom) <- decode((:etf), body, { max_bytes: 4096 })
+    produces
+        pure r
+    end
+}
+
+fn chunk_of(frame: string) -> (:ok, string) | (:rejected, atom) {
+    case wireframe@unrecord(frame) of {
+        (:rejected, why: atom) -> (:rejected, why);
+        (:ok, format: atom, schema: int64, body: string) -> case format == :etf and schema == 1 of {
+            true -> decoded(body);
+            false -> (:rejected, :unknown_schema)
+        }
+    }
+}
+
+fn report_loaded(files: actor_ref, etag: string, body: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(files, (:loaded, etag, body) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn report_failed(files: actor_ref, etag: string, why: atom) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(files, (:load_failed, etag, why) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn give_up(why: atom, st: { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean }) -> { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean } {
+    _: boolean <- case st.reported of {
+        true -> true;
+        false -> report_failed(st.files, st.etag, why)
+    };
+    _: boolean <- tell_car(st.car, :close);
+    { files: st.files, etag: st.etag, car: st.car, rx: st.rx, body: st.body, reported: true }
+}
+
+fn on_chunk(c: (:ok, string) | (:rejected, atom), rx: { mode: atom, expected: int64, pending: string }, st: { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean }) -> { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean } {
+    case c of {
+        (:ok, s: string) -> { files: st.files, etag: st.etag, car: st.car, rx: rx, body: concat(st.body, s), reported: st.reported };
+        (:rejected, why: atom) -> give_up(why, st)
+    }
+}
+
+fn on_segment(segment: string, st: { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean }) -> { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean } {
+    _: boolean <- tell_car(st.car, (:credit, 1));
+    case wireframe@unframe(st.rx, segment, 4096) of {
+        (:more, rx1: { mode: atom, expected: int64, pending: string }) -> { files: st.files, etag: st.etag, car: st.car, rx: rx1, body: st.body, reported: st.reported };
+        (:frame, f: string, rx2: { mode: atom, expected: int64, pending: string }) -> on_chunk(chunk_of(f), rx2, st);
+        (:rejected, why: atom) -> give_up(why, st)
+    }
+}
+
+fn finish_load(st: { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean }) -> { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean } {
+    _: boolean <- report_loaded(st.files, st.etag, st.body);
+    _: boolean <- tell_car(st.car, :close);
+    { files: st.files, etag: st.etag, car: st.car, rx: st.rx, body: st.body, reported: true }
+}
+
+fn loader(msg: (:link_up, string) | (:log, int64, int64, int64) | (:tx_credit, int64) | (:synced, int64) | (:rx, string) | (:rx_end, int64) | (:tx_failed, atom) | (:read_failed, atom) | (:link_down, atom), st: { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean }) -> (:no_reply, { files: actor_ref, etag: string, car: dangerous_actor_ref, rx: { mode: atom, expected: int64, pending: string }, body: string, reported: boolean }) {
+    case msg of {
+        (:link_up, _info: string) -> (:no_reply, st);
+        (:log, oldest: int64, nx: int64, _capacity: int64) -> case nx <= oldest of {
+            true -> (:no_reply, finish_load(st));
+            false -> {
+                _: boolean <- tell_car(st.car, (:read, oldest));
+                _: boolean <- tell_car(st.car, (:credit, window()));
+                (:no_reply, st)
+            }
+        };
+        (:tx_credit, _n: int64) -> (:no_reply, st);
+        (:synced, _s: int64) -> (:no_reply, st);
+        (:rx, segment: string) -> case st.reported of {
+            true -> (:no_reply, st);
+            false -> (:no_reply, on_segment(segment, st))
+        };
+        (:rx_end, _next: int64) -> case st.reported of {
+            true -> (:no_reply, st);
+            false -> (:no_reply, finish_load(st))
+        };
+        (:tx_failed, _why: atom) -> (:no_reply, st);
+        (:read_failed, why2: atom) -> (:no_reply, give_up(why2, st));
+        (:link_down, why3: atom) -> case why3 == :closed of {
+            true -> {
+                sequence proc[concurrency]
+                    _: atom <- stop_self(:normal)
+                produces
+                    pure (:no_reply, st)
+                end
+            };
+            false -> (:no_reply, give_up(why3, st))
+        }
+    }
+}
+
+fn start_read(dir: string, name: string, key: string, capacity: int64) -> boolean {
+    sequence proc[concurrency]
+        car: dangerous_actor_ref <- spawn_dangerous({ owner: actor_ref_of_word(0), up: false, retention: :stop, capacity: capacity, path: concat(dir, concat(name, ".sildat")), fd: 0 - 1, firsts: "", oldest: 0, oldest_block: 0, used: 0, next: 0, tail_block: 0 - 1, tail_pos: 0, pend: "", buffered: 0, dirty: false, out: "", want_flush: false, credit_back: 0, ack: 0, opening: false, rec_b: 0, tail_fs: 0 - 1, old_fs: 0 - 1, rx_credit: 0, replaying: false, want_rec: false, r_from: 0, r_end: 0, r_seq: 0, r_block: 0, r_pos: 0 }, dangerous_store_backing_carrier@carrier, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        ld: actor_ref <- spawn({ files: self(), etag: key, car: car, rx: wireframe@fresh(:storage), body: "", reported: false }, loader, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        r: boolean <- cast(car, (:open, ld, "") impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+// ==== files: static site ====
+
+fn with_io(st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }, io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    { io: io, site: st.site, cache: st.cache }
+}
+
+fn with_site(st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }, s: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    { io: st.io, site: s, cache: st.cache }
+}
+
+fn with_cache(st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }, c: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    { io: st.io, site: st.site, cache: c }
+}
+
+fn quoted(etag: string) -> string {
+    concat("\"", concat(etag, "\""))
+}
+
+fn page_response(status: int64, p: { path: string, etag: string, ctype: string, body: string }, head: boolean, how: string) -> string {
+    extra: string <- concat("ETag: ", concat(quoted(p.etag), concat("\r\nCache-Control: no-cache\r\nX-Cache: ", concat(how, "\r\n"))));
+    http@response(status, p.ctype, extra, p.body, head)
+}
+
+fn deliver(to: actor_ref, e: { path: string, etag: string, capacity: int64, size: int64, ctype: string }, head: boolean, status: int64, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case site@cached(st.cache.pages, e.etag) of {
+        (:hit, p: { path: string, etag: string, ctype: string, body: string }) -> {
+            _: boolean <- respond(to, status, "hit", page_response(status, { path: e.path, etag: p.etag, ctype: e.ctype, body: p.body }, head, "HIT"));
+            with_cache(st, { pages: site@touch(st.cache.pages, p), waiters: st.cache.waiters })
+        };
+        :miss -> {
+            busy: boolean <- site@is_loading(st.cache.waiters, e.etag);
+            waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] <- site@wait(st.cache.waiters, { etag: e.etag, path: e.path, ctype: e.ctype, to: to, head: head, status: status });
+            _: boolean <- case busy of {
+                true -> true;
+                false -> start_read(st.io.dir, e.etag, e.etag, e.capacity)
+            };
+            with_cache(st, { pages: st.cache.pages, waiters: waiters })
+        }
+    }
+}
+
+fn not_found(to: actor_ref, path: string, head: boolean, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case site@entry_for(st.site.manifest, "/404.html") of {
+        (:found, e: { path: string, etag: string, capacity: int64, size: int64, ctype: string }) -> deliver(to, e, head, 404, st);
+        :missing -> {
+            _: boolean <- respond(to, 404, "", http@html_error(404, concat("Nothing is published at ", path)));
+            st
+        }
+    }
+}
+
+fn serve(p: { to: actor_ref, path: string, head: boolean, inm: string }, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case site@entry_for(st.site.manifest, p.path) of {
+        :missing -> not_found(p.to, p.path, p.head, st);
+        (:found, e: { path: string, etag: string, capacity: int64, size: int64, ctype: string }) -> case p.inm == quoted(e.etag) of {
+            true -> {
+                _: boolean <- respond(p.to, 304, "not modified", http@no_body(304, concat("ETag: ", concat(quoted(e.etag), "\r\nCache-Control: no-cache\r\n"))));
+                st
+            };
+            false -> deliver(p.to, e, p.head, 200, st)
+        }
+    }
+}
+
+fn serve_all(ps: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)], st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case ps of {
+        []: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] -> st;
+        [p: { to: actor_ref, path: string, head: boolean, inm: string }, rest: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)]] -> serve_all(rest, serve(p, st))
+    }
+}
+
+fn reread_manifest(st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> boolean {
+    start_read(st.io.dir, "manifest", "manifest", manifest_capacity())
+}
+
+fn on_page(p: { to: actor_ref, path: string, head: boolean, inm: string }, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    held: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] <- site@park(st.site.parked, p);
+    case st.site.reloading of {
+        true -> with_site(st, { manifest: st.site.manifest, text: st.site.text, checked: st.site.checked, reloading: true, parked: held });
+        false -> case now_ns() - st.site.checked > manifest_ttl_ns() of {
+            false -> serve(p, st);
+            true -> {
+                _: boolean <- reread_manifest(st);
+                with_site(st, { manifest: st.site.manifest, text: st.site.text, checked: st.site.checked, reloading: true, parked: held })
+            }
+        }
+    }
+}
+
+fn answer_all(ws: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)], p: { path: string, etag: string, ctype: string, body: string }) -> boolean {
+    case ws of {
+        []: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] -> true;
+        [w: { etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, rest: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)]] -> {
+            first: boolean <- site@count_waiters(rest) == 0;
+            how: string <- case first of {
+                true -> "MISS";
+                false -> "COALESCED"
+            };
+            note: string <- case first of {
+                true -> "miss";
+                false -> "coalesced"
+            };
+            _: boolean <- respond(w.to, w.status, note, page_response(w.status, { path: p.path, etag: p.etag, ctype: w.ctype, body: p.body }, w.head, how));
+            answer_all(rest, p)
+        }
+    }
+}
+
+fn fail_all(ws: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)], detail: string) -> boolean {
+    case ws of {
+        []: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] -> true;
+        [w: { etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, rest: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)]] -> {
+            _: boolean <- respond(w.to, 500, "read failed", http@html_error(500, detail));
+            fail_all(rest, detail)
+        }
+    }
+}
+
+fn on_page_read(etag: string, body: string, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    ws: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] <- site@waiting_for(st.cache.waiters, etag);
+    rest: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] <- site@not_waiting_for(st.cache.waiters, etag);
+    case ws of {
+        []: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] -> st;
+        [w: { etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, _others: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)]] -> {
+            p: { path: string, etag: string, ctype: string, body: string } <- { path: w.path, etag: etag, ctype: w.ctype, body: body };
+            _: boolean <- answer_all(ws, p);
+            case length_bytes(body) > cache_max_bytes() of {
+                true -> with_cache(st, { pages: st.cache.pages, waiters: rest });
+                false -> {
+                    grown: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)] <- site@touch(st.cache.pages, p);
+                    kept: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)] <- site@fit(grown, cache_max_pages(), cache_max_bytes());
+                    with_cache(st, { pages: kept, waiters: rest })
+                }
+            }
+        }
+    }
+}
+
+fn atom_text(a: atom) -> string {
+    case a of {
+        :medium -> "the file is missing or unreadable";
+        :mismatch -> "the file is not the size the manifest says";
+        :in_use -> "the file is locked by another reader";
+        _: atom -> "its records are damaged"
+    }
+}
+
+fn on_page_failed(etag: string, why: atom, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    _: atom <- say(concat("could not read the page ", concat(etag, ".sildat; run pack_public.py again")));
+    _: boolean <- fail_all(site@waiting_for(st.cache.waiters, etag), concat("The page could not be read from disk: ", atom_text(why)));
+    with_cache(st, { pages: st.cache.pages, waiters: site@not_waiting_for(st.cache.waiters, etag) })
+}
+
+fn open_listener(st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(st.io.lst, (:open, st.io.srv, listen_address()) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn boot(entries: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], body: string, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    _: atom <- say(concat("site: ", concat(text@int_text(site@count_entries(entries)), concat(" files in ", st.io.dir))));
+    _: boolean <- open_listener(st);
+    with_io(with_site(st, { manifest: entries, text: body, checked: now_ns(), reloading: false, parked: st.site.parked }), { dir: st.io.dir, fallback: st.io.fallback, booted: true, lst: st.io.lst, srv: st.io.srv, started: st.io.started })
+}
+
+fn boot_failed(st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case st.io.fallback == 0 of {
+        true -> {
+            _: boolean <- start_read(site_dir_parent(), "manifest", "manifest", manifest_capacity());
+            with_io(st, { dir: site_dir_parent(), fallback: 1, booted: false, lst: st.io.lst, srv: st.io.srv, started: st.io.started })
+        };
+        false -> {
+            _: atom <- say("no site to serve: run `python3 silicalang-website/pack_public.py` first");
+            _: boolean <- leave(1);
+            st
+        }
+    }
+}
+
+fn on_manifest(body: string, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    s: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] } <- st.site;
+    next: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } <- case site@parse_manifest(body) of {
+        :bad -> with_site(st, { manifest: s.manifest, text: s.text, checked: s.checked, reloading: false, parked: site@no_parked() });
+        (:ok, entries: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)]) -> {
+            changed: boolean <- not (body == s.text);
+            _: atom <- case changed of {
+                true -> say(concat("site changed: ", concat(text@int_text(site@count_entries(entries)), " files")));
+                false -> :ok
+            };
+            with_cache(with_site(st, { manifest: entries, text: body, checked: now_ns(), reloading: false, parked: site@no_parked() }), { pages: site@still_listed(st.cache.pages, entries), waiters: st.cache.waiters })
+        }
+    };
+    serve_all(s.parked, next)
+}
+
+fn on_loaded(key: string, body: string, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case key == "manifest" of {
+        false -> on_page_read(key, body, st);
+        true -> case st.io.booted of {
+            true -> on_manifest(body, st);
+            false -> case site@parse_manifest(body) of {
+                (:ok, entries: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)]) -> boot(entries, body, st);
+                :bad -> boot_failed(st)
+            }
+        }
+    }
+}
+
+fn on_load_failed(key: string, why: atom, st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } } {
+    case key == "manifest" of {
+        false -> on_page_failed(key, why, st);
+        true -> case st.io.booted of {
+            false -> boot_failed(st);
+            true -> {
+                _: atom <- say(concat("could not re-read the manifest: ", atom_text(why)));
+                s: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] } <- st.site;
+                serve_all(s.parked, with_site(st, { manifest: s.manifest, text: s.text, checked: s.checked, reloading: false, parked: site@no_parked() }))
+            }
+        }
+    }
+}
+
+fn files(msg: (:attach, actor_ref) | (:page, actor_ref, string, boolean, string) | (:loaded, string, string) | (:load_failed, string, atom), st: { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) -> (:no_reply, { io: { dir: string, fallback: int64, booted: boolean, lst: dangerous_actor_ref, srv: actor_ref, started: int64 }, site: { manifest: List[{ path: string, etag: string, capacity: int64, size: int64, ctype: string }, mem(normal)], text: string, checked: int64, reloading: boolean, parked: List[{ to: actor_ref, path: string, head: boolean, inm: string }, mem(normal)] }, cache: { pages: List[{ path: string, etag: string, ctype: string, body: string }, mem(normal)], waiters: List[{ etag: string, path: string, ctype: string, to: actor_ref, head: boolean, status: int64 }, mem(normal)] } }) {
+    case msg of {
+        (:attach, srv: actor_ref) -> {
+            _: boolean <- start_read(st.io.dir, "manifest", "manifest", manifest_capacity());
+            (:no_reply, with_io(st, { dir: st.io.dir, fallback: st.io.fallback, booted: false, lst: st.io.lst, srv: srv, started: st.io.started }))
+        };
+        (:page, to: actor_ref, path: string, head: boolean, inm: string) -> (:no_reply, on_page({ to: to, path: path, head: head, inm: inm }, st));
+        (:loaded, key: string, body: string) -> (:no_reply, on_loaded(key, body, st));
+        (:load_failed, key2: string, why: atom) -> (:no_reply, on_load_failed(key2, why, st))
+    }
+}
+
+// ==== playground ====
+
+fn idle_job() -> { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } {
+    { phase: :idle, to: actor_ref_of_word(0), source: "", n: 0, src: "", log: "", fd: 0, pid: 0, started: 0, out: "", status: 0, answered: true }
+}
+
+fn with_job(st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    { env: st.env, job: job, queue: st.queue, next: st.next }
+}
+
+fn with_queue(st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }, q: List[{ to: actor_ref, source: string }, mem(normal)]) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    { env: st.env, job: st.job, queue: q, next: st.next }
+}
+
+fn job_phase(j: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, phase: atom) -> { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } {
+    { phase: phase, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: j.fd, pid: j.pid, started: j.started, out: j.out, status: j.status, answered: j.answered }
+}
+
+fn open_pack(letters: string, path: string) -> string {
+    sequence proc[mem(normal)]
+        parts: List[string, mem(normal)] <- empty[string, mem(normal)]();
+        a: List[string, mem(normal)] <- prepend[string, mem(normal)](path, parts);
+        b: List[string, mem(normal)] <- prepend[string, mem(normal)]("600", a);
+        c: List[string, mem(normal)] <- prepend[string, mem(normal)](letters, b);
+        out: string <- process@pack(c)
+    produces
+        pure out
+    end
+}
+
+fn begin_job(to: actor_ref, source: string, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    n: int64 <- st.next;
+    src: string <- playground@job_src(n);
+    log: string <- playground@job_log(n);
+    job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } <- { phase: :open_src, to: to, source: source, n: n, src: src, log: log, fd: 0, pid: 0, started: now_ns(), out: "", status: 0, answered: false };
+    _: boolean <- ask_process(:open, 1, open_pack("wct", src));
+    { env: st.env, job: job, queue: st.queue, next: n + 1 }
+}
+
+fn finish_job(st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }, ok: boolean, timed_out: boolean, error: string) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    _: boolean <- case st.job.answered of {
+        true -> true;
+        false -> case ok of {
+            true -> json_ok(st.job.to, st.job.status, st.job.out, timed_out);
+            false -> json_err(st.job.to, 500, error)
+        }
+    };
+    _: boolean <- case length_bytes(st.job.src) == 0 of {
+        true -> true;
+        false -> ask_fs(:unlink, 20, 0, 0, st.job.src)
+    };
+    _: boolean <- case length_bytes(st.job.log) == 0 of {
+        true -> true;
+        false -> ask_fs(:unlink, 21, 0, 0, st.job.log)
+    };
+    cleared: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } <- with_job(st, idle_job());
+    case playground@take_job(cleared.queue) of {
+        :empty -> with_queue(cleared, playground@no_jobs());
+        (:next, j: { to: actor_ref, source: string }, rest: List[{ to: actor_ref, source: string }, mem(normal)]) -> begin_job(j.to, j.source, with_queue(cleared, rest))
+    }
+}
+
+fn poll_wait() -> boolean {
+    sequence proc[concurrency]
+        _: timer_ref <- send_after(poll_ms(), self(), :poll impl ActorMessage {});
+        r: boolean <- true
+    produces
+        pure r
+    end
+}
+
+fn on_run(to: actor_ref, source: string, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    case length_bytes(text@trim(source)) == 0 of {
+        true -> {
+            _: boolean <- json_err(to, 400, "empty program");
+            st
+        };
+        false -> case length_bytes(source) > max_source() of {
+            true -> {
+                _: boolean <- json_err(to, 413, "program larger than 32 KiB");
+                st
+            };
+            false -> case not st.env.ready of {
+                true -> case playground@count_jobs(st.queue) >= max_queue() of {
+                    true -> {
+                        _: boolean <- json_err(to, 429, "playground is busy");
+                        st
+                    };
+                    false -> with_queue(st, playground@push_job(st.queue, { to: to, source: source }))
+                };
+                false -> case st.job.phase == :idle of {
+                    true -> begin_job(to, source, st);
+                    false -> case playground@count_jobs(st.queue) >= max_queue() of {
+                        true -> {
+                            _: boolean <- json_err(to, 429, "playground is busy");
+                            st
+                        };
+                        false -> with_queue(st, playground@push_job(st.queue, { to: to, source: source }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fail_job(st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }, message: string) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    finish_job(st, false, false, message)
+}
+
+fn wait_fields(body: string) -> (string, string) {
+    xs: List[string, mem(normal)] <- process@fields(body);
+    case xs of {
+        []: List[string, mem(normal)] -> ("", "");
+        [a: string, rest: List[string, mem(normal)]] -> case rest of {
+            []: List[string, mem(normal)] -> (a, "");
+            [b: string, _t: List[string, mem(normal)]] -> (a, b)
+        }
+    }
+}
+
+fn on_process(r: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string }, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    j: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } <- st.job;
+    case r.op == :wait and not (j.phase == :wait) of {
+        true -> st;
+        false -> on_process_phase(r, st)
+    }
+}
+
+fn on_process_phase(r: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string }, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    j: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } <- st.job;
+    case j.phase of {
+        :boot_env -> {
+            home: string <- process@var(r.body, 0).value;
+            path0: string <- process@var(r.body, 1).value;
+            sh: string <- process@var(r.body, 2).value;
+            compiler: string <- process@var(r.body, 3).value;
+            stdlib: string <- process@var(r.body, 4).value;
+            path: string <- case length_bytes(path0) == 0 of {
+                true -> playground@default_path(home);
+                false -> path0
+            };
+            silica_home: string <- case length_bytes(sh) == 0 of {
+                true -> concat(home, "/.silica");
+                false -> sh
+            };
+            silica: string <- playground@silica_bin(home);
+            env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean } <- { silica: silica, path: path, home: home, silica_home: silica_home, compiler: compiler, stdlib: stdlib, ready: false };
+            _: boolean <- ask_fs(:make_dir, 2, 493, 0 - 1, playground@work_dir());
+            { env: env, job: job_phase(j, :boot_mkdir), queue: st.queue, next: st.next }
+        };
+        :open_src -> case r.ok of {
+            false -> fail_job(st, concat("could not write the program: ", r.error_text));
+            true -> {
+                _: boolean <- ask_io(:write, 3, r.value, 0, j.source);
+                with_job(st, { phase: :write_src, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: r.value, pid: 0, started: j.started, out: "", status: 0, answered: false })
+            }
+        };
+        :close_src -> {
+            arg: string <- playground@spawn_arg(st.env.silica, j.src, j.log, st.env.path, st.env.home, st.env.silica_home, st.env.compiler, st.env.stdlib);
+            _: boolean <- ask_process(:spawn, 5, arg);
+            with_job(st, job_phase(j, :spawn))
+        };
+        :spawn -> case r.ok of {
+            false -> fail_job(st, concat("could not start silica: ", concat(r.error_name, concat(" ", r.error_text))));
+            true -> {
+                _: boolean <- ask_process(:wait, 7, concat(text@int_text(r.value), " nohang"));
+                _: boolean <- poll_wait();
+                with_job(st, { phase: :wait, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: 0, pid: r.value, started: now_ns(), out: "", status: 0, answered: false })
+            }
+        };
+        :wait -> {
+            code: string <- case wait_fields(r.body) of { (_a: string, b: string) -> b };
+            still: boolean <- (not r.ok) or r.value == 0;
+            case still of {
+                true -> {
+                    overdue: boolean <- now_ns() - j.started > run_timeout_ns();
+                    _: boolean <- case overdue and not j.answered of {
+                        true -> json_ok(j.to, 0 - 1, "(timed out after 60s waiting for silica run)", true);
+                        false -> true
+                    };
+                    _: boolean <- poll_wait();
+                    with_job(st, { phase: :wait, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: j.fd, pid: j.pid, started: j.started, out: j.out, status: j.status, answered: j.answered or overdue })
+                };
+                false -> {
+                    status: int64 <- text@parse_nat(code);
+                    _: boolean <- ask_process(:open, 8, open_pack("r", j.log));
+                    with_job(st, { phase: :open_read, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: 0, pid: j.pid, started: j.started, out: "", status: case status < 0 of { true -> 0; false -> status }, answered: j.answered })
+                }
+            }
+        };
+        :open_read -> case r.ok of {
+            false -> finish_job(st, true, false, "");
+            true -> {
+                _: boolean <- ask_io(:read, 9, r.value, 65536, "");
+                with_job(st, { phase: :read, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: r.value, pid: j.pid, started: j.started, out: "", status: j.status, answered: j.answered })
+            }
+        };
+        :close_read -> finish_job(with_job(st, { phase: :idle, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: j.fd, pid: j.pid, started: j.started, out: j.out, status: j.status, answered: j.answered }), true, false, "");
+        _: atom -> st
+    }
+}
+
+fn on_io(r: { id: int64, op: atom, ok: boolean, error_code: int64, error_name: string, error_text: string, value: int64, body: string }, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    j: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } <- st.job;
+    case j.phase of {
+        :write_src -> case r.ok of {
+            false -> fail_job(st, concat("could not write the program: ", r.error_text));
+            true -> {
+                _: boolean <- ask_process(:close, 12, text@int_text(j.fd));
+                with_job(st, job_phase(j, :close_src))
+            }
+        };
+        :read -> {
+            chunk: string <- io@text(r.body);
+            more: string <- concat(j.out, chunk);
+            case r.ok and r.value > 0 and length_bytes(more) < 65536 of {
+                true -> {
+                    _: boolean <- ask_io(:read, 9, j.fd, 65536, "");
+                    with_job(st, { phase: :read, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: j.fd, pid: j.pid, started: j.started, out: more, status: j.status, answered: j.answered })
+                };
+                false -> {
+                    _: boolean <- ask_process(:close, 13, text@int_text(j.fd));
+                    with_job(st, { phase: :close_read, to: j.to, source: j.source, n: j.n, src: j.src, log: j.log, fd: j.fd, pid: j.pid, started: j.started, out: more, status: j.status, answered: j.answered })
+                }
+            }
+        };
+        _: atom -> st
+    }
+}
+
+fn on_fs(r: { id: int64, op: atom, ok: boolean, value: int64, error_code: int64, error_name: string, error_text: string, body: string }, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    j: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean } <- st.job;
+    case j.phase of {
+        :boot_mkdir -> {
+            env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean } <- { silica: st.env.silica, path: st.env.path, home: st.env.home, silica_home: st.env.silica_home, compiler: st.env.compiler, stdlib: st.env.stdlib, ready: true };
+            _: atom <- say(concat("playground: silica at ", st.env.silica));
+            booted: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } <- { env: env, job: idle_job(), queue: st.queue, next: st.next };
+            case playground@take_job(booted.queue) of {
+                :empty -> with_queue(booted, playground@no_jobs());
+                (:next, qj: { to: actor_ref, source: string }, rest: List[{ to: actor_ref, source: string }, mem(normal)]) -> begin_job(qj.to, qj.source, with_queue(booted, rest))
+            }
+        };
+        _: atom -> st
+    }
+}
+
+fn on_poll(st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } {
+    case st.job.phase == :wait of {
+        true -> {
+            _: boolean <- ask_process(:wait, 7, concat(text@int_text(st.job.pid), " nohang"));
+            st
+        };
+        false -> st
+    }
+}
+
+fn play(msg: :boot | (:run, actor_ref, string) | (:process_reply, string) | (:io_reply, string) | (:fs_reply, string) | :poll, st: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) -> (:no_reply, { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 }) {
+    case msg of {
+        :boot -> {
+            sequence proc[mem(normal), concurrency]
+                names: List[string, mem(normal)] <- empty[string, mem(normal)]();
+                n0: List[string, mem(normal)] <- prepend[string, mem(normal)]("SILICA_STDLIB", names);
+                n1: List[string, mem(normal)] <- prepend[string, mem(normal)]("SILICA_COMPILER", n0);
+                n2: List[string, mem(normal)] <- prepend[string, mem(normal)]("SILICA_HOME", n1);
+                n3: List[string, mem(normal)] <- prepend[string, mem(normal)]("PATH", n2);
+                n4: List[string, mem(normal)] <- prepend[string, mem(normal)]("HOME", n3);
+                _: boolean <- process@request(:env, self(), 0, process@names_arg(n4))
+            produces
+                pure (:no_reply, with_job(st, job_phase(st.job, :boot_env)))
+            end
+        };
+        (:run, to: actor_ref, source: string) -> (:no_reply, on_run(to, source, st));
+        (:process_reply, raw: string) -> {
+            sequence proc[transport]
+                rc: (:ok, string) | (:rejected, atom) <- recreate(raw, { max_bytes: 16777216 });
+                next: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } <- case rc of {
+                    (:ok, text: string) -> on_process(process@decode(text), st);
+                    (:rejected, _why: atom) -> fail_job(st, "process reply was not usable")
+                }
+            produces
+                pure (:no_reply, next)
+            end
+        };
+        (:io_reply, raw2: string) -> {
+            sequence proc[transport]
+                rc2: (:ok, string) | (:rejected, atom) <- recreate(raw2, { max_bytes: 1049600 });
+                next2: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } <- case rc2 of {
+                    (:ok, text2: string) -> on_io(io@decode(text2), st);
+                    (:rejected, _why2: atom) -> fail_job(st, "io reply was not usable")
+                }
+            produces
+                pure (:no_reply, next2)
+            end
+        };
+        (:fs_reply, raw3: string) -> {
+            sequence proc[transport]
+                rc3: (:ok, string) | (:rejected, atom) <- recreate(raw3, { max_bytes: 4096 });
+                next3: { env: { silica: string, path: string, home: string, silica_home: string, compiler: string, stdlib: string, ready: boolean }, job: { phase: atom, to: actor_ref, source: string, n: int64, src: string, log: string, fd: int64, pid: int64, started: int64, out: string, status: int64, answered: boolean }, queue: List[{ to: actor_ref, source: string }, mem(normal)], next: int64 } <- case rc3 of {
+                    (:ok, text3: string) -> on_fs(fs@decode(text3), st);
+                    (:rejected, _why3: atom) -> fail_job(st, "fs reply was not usable")
+                }
+            produces
+                pure (:no_reply, next3)
+            end
+        };
+        :poll -> (:no_reply, on_poll(st))
+    }
+}
+
+// ==== session ====
+
+fn send_and_close(car: dangerous_actor_ref, response: string) -> boolean {
+    sequence proc[concurrency]
+        _: boolean <- cast(car, (:tx, response, self()) impl ActorMessage {});
+        r: boolean <- cast(car, :close impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn give_credit(car: dangerous_actor_ref) -> boolean {
+    tell_car(car, (:credit, 1))
+}
+
+fn site_path(path: string) -> string {
+    case not starts_with(path, "/") or text@find_text(path, "..", 0) >= 0 of {
+        true -> "";
+        false -> case ends_with(path, "/") of {
+            true -> concat(path, "index.html");
+            false -> path
+        }
+    }
+}
+
+fn respond_self(status: int64, note: string, response: string) -> boolean {
+    sequence proc[concurrency]
+        r: boolean <- cast(self(), (:respond, status, note, response) impl ActorMessage {})
+    produces
+        pure r
+    end
+}
+
+fn request_line(request: string) -> string {
+    concat(http@method_of(request), concat(" ", http@path_of(request)))
+}
+
+fn route(request: string, st: { car: dangerous_actor_ref, files: actor_ref, play: actor_ref, request: string, line: string, started: int64, answered: boolean }) -> boolean {
+    method: string <- http@method_of(request);
+    path: string <- http@path_of(request);
+    sp: string <- site_path(path);
+    case path == "/api/run" of {
+        true -> case method == "POST" of {
+            true -> {
+                sequence proc[concurrency]
+                    r: boolean <- cast(st.play, (:run, self(), http@body_of(request)) impl ActorMessage {})
+                produces
+                    pure r
+                end
+            };
+            false -> respond_self(405, "", http@response(405, "application/json", "Allow: POST\r\n", "{\"ok\":false,\"error\":\"POST a program to /api/run\"}\n", false))
+        };
+        false -> case not (method == "GET" or method == "HEAD") of {
+            true -> respond_self(405, "", http@response(405, "text/plain; charset=utf-8", "Allow: GET, HEAD\r\n", "method not allowed\n", false));
+            false -> case length_bytes(sp) == 0 of {
+                true -> respond_self(400, "", http@html_error(400, "That path is not allowed."));
+                false -> {
+                    sequence proc[concurrency]
+                        r: boolean <- cast(st.files, (:page, self(), sp, method == "HEAD", http@header(request, "if-none-match")) impl ActorMessage {})
+                    produces
+                        pure r
+                    end
+                }
+            }
+        }
+    }
+}
+
+fn on_rx(segment: string, st: { car: dangerous_actor_ref, files: actor_ref, play: actor_ref, request: string, line: string, started: int64, answered: boolean }) -> { car: dangerous_actor_ref, files: actor_ref, play: actor_ref, request: string, line: string, started: int64, answered: boolean } {
+    request: string <- concat(st.request, segment);
+    case http@request_state(request) of {
+        :wait -> {
+            _: boolean <- give_credit(st.car);
+            { car: st.car, files: st.files, play: st.play, request: request, line: st.line, started: st.started, answered: false }
+        };
+        :too_large -> {
+            _: boolean <- respond_self(413, "", http@html_error(413, "The request is larger than this server accepts."));
+            { car: st.car, files: st.files, play: st.play, request: "", line: "(request too large)", started: now_ns(), answered: true }
+        };
+        :bad -> {
+            _: boolean <- respond_self(400, "", http@html_error(400, "The Content-Length header is not a number."));
+            { car: st.car, files: st.files, play: st.play, request: "", line: request_line(request), started: now_ns(), answered: true }
+        };
+        :ready -> {
+            started: int64 <- now_ns();
+            _: boolean <- route(request, st);
+            { car: st.car, files: st.files, play: st.play, request: "", line: request_line(request), started: started, answered: true }
+        }
+    }
+}
+
+fn log_line(status: int64, line: string, note: string, micros: int64) -> string {
+    noted: string <- case length_bytes(note) == 0 of {
+        true -> "";
+        false -> concat("  (", concat(note, ")"))
+    };
+    concat(text@int_text(status), concat(" ", concat(line, concat(noted, concat("  ", concat(text@int_text(micros), " us"))))))
+}
+
+fn session(msg: (:link_up, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom) | (:respond, int64, string, string), st: { car: dangerous_actor_ref, files: actor_ref, play: actor_ref, request: string, line: string, started: int64, answered: boolean }) -> (:no_reply, { car: dangerous_actor_ref, files: actor_ref, play: actor_ref, request: string, line: string, started: int64, answered: boolean }) {
+    case msg of {
+        (:link_up, _info: string) -> {
+            _: boolean <- give_credit(st.car);
+            (:no_reply, st)
+        };
+        (:rx, segment: string) -> case st.answered of {
+            true -> (:no_reply, st);
+            false -> (:no_reply, on_rx(segment, st))
+        };
+        (:respond, status: int64, note: string, response: string) -> {
+            _: boolean <- send_and_close(st.car, response);
+            _: atom <- say(log_line(status, st.line, note, (now_ns() - st.started) / 1000));
+            (:no_reply, st)
+        };
+        (:tx_credit, _n: int64) -> (:no_reply, st);
+        (:tx_failed, _why: atom) -> (:no_reply, st);
+        (:link_down, _why2: atom) -> {
+            sequence proc[concurrency]
+                _: atom <- stop_self(:normal)
+            produces
+                pure (:no_reply, st)
+            end
+        }
+    }
+}
+
+fn server(msg: (:link_up, string) | (:accepted, int64, string) | (:rx, string) | (:tx_credit, int64) | (:tx_failed, atom) | (:link_down, atom), st: { car: dangerous_actor_ref, files: actor_ref, play: actor_ref }) -> (:no_reply, { car: dangerous_actor_ref, files: actor_ref, play: actor_ref }) {
+    case msg of {
+        (:link_up, info: string) -> {
+            _: atom <- say(concat("silicalang.org listening on 127.0.0.1, ", info));
+            (:no_reply, st)
+        };
+        (:accepted, fd: int64, _peer: string) -> {
+            sequence proc[concurrency]
+                conn: dangerous_actor_ref <- spawn_dangerous({ owner: actor_ref_of_word(0), fd: fd, rx_credit: 0, up: false, listening: false, link_spec: "" }, dangerous_tcp_carrier@carrier, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+                ses: actor_ref <- spawn({ car: conn, files: st.files, play: st.play, request: "", line: "", started: 0, answered: false }, session, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+                _: boolean <- cast(conn, (:open, ses, "") impl ActorMessage {})
+            produces
+                pure (:no_reply, st)
+            end
+        };
+        (:rx, _segment: string) -> (:no_reply, st);
+        (:tx_credit, _n: int64) -> (:no_reply, st);
+        (:tx_failed, _why: atom) -> (:no_reply, st);
+        (:link_down, why2: atom) -> {
+            sequence proc[concurrency, device_io]
+                _: atom <- print("listener down: ");
+                _: atom <- print_atom(why2);
+                _: atom <- println("");
+                _: boolean <- cast_exit(1)
+            produces
+                pure (:no_reply, st)
+            end
+        }
+    }
+}
+
+fn reporter(_report: string, state: int64) -> (:no_reply, int64) {
+    (:no_reply, state + 1)
+}
+
+fn main() -> int64 {
+    sequence proc[concurrency, device_io]
+        rep: actor_ref <- spawn(0, reporter, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: atom <- register_failure_reporter(rep);
+        _pw: dangerous_actor_ref <- spawn_dangerous_registered(0, dangerous_process@worker, :dangerous_process_worker, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        _iw: dangerous_actor_ref <- spawn_dangerous_registered(0, dangerous_io@worker, :dangerous_io_worker, stack_policy(0, :keep_high_water), state_policy(:keep_state_area));
+        _fw: dangerous_actor_ref <- spawn_dangerous_registered(0, dangerous_fs@worker, :dangerous_fs_worker, stack_policy(0, :release_on_return), state_policy(:keep_state_area));
+        started: int64 <- monotonic_time();
+        lst: dangerous_actor_ref <- spawn_dangerous({ owner: actor_ref_of_word(0), fd: 0 - 1, rx_credit: 0, up: false, listening: false, link_spec: "" }, dangerous_tcp_carrier@carrier, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        pages: actor_ref <- spawn({ io: { dir: site_dir(), fallback: 0, booted: false, lst: lst, srv: actor_ref_of_word(0), started: started }, site: { manifest: site@no_entries(), text: "", checked: 0, reloading: true, parked: site@no_parked() }, cache: { pages: site@no_pages(), waiters: site@no_waiters() } }, files, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        pg: actor_ref <- spawn({ env: { silica: "", path: "", home: "", silica_home: "", compiler: "", stdlib: "", ready: false }, job: idle_job(), queue: playground@no_jobs(), next: 1 }, play, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        srv: actor_ref <- spawn({ car: lst, files: pages, play: pg }, server, stack_policy(0, :keep_last_message), state_policy(:keep_state_area));
+        _: boolean <- cast(pg, :boot impl ActorMessage {});
+        _: boolean <- cast(pages, (:attach, srv) impl ActorMessage {});
+        code: int64 <- wait_for_exit()
+    produces
+        pure code
+    end
+}
