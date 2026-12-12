@@ -1,0 +1,10 @@
+# Build output of `silica build`, `silica run` and `silica test`
+.silica-build/
+# Installed extensions: builds install the ones silica.bom lists
+ext/
+# Packed site backings (rebuilt by pack_public.py)
+__ignore__site/
+# Rendered from sibling extension-*/README.md by pack_public.py
+public/extensions/
+__pycache__/
+.DS_Store
