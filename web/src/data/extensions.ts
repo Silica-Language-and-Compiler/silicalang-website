@@ -5,6 +5,7 @@ export const EXTENSIONS = [
   { name: "process", repo: "extension-process", summary: "Environment, ids, current folder, and starting programs" },
   { name: "path", repo: "extension-path", summary: "Path strings, directory listings and file metadata" },
   { name: "math", repo: "extension-math", summary: "Integer helpers, rounding and float functions" },
+  { name: "gpu", repo: "extension-gpu", summary: "GPU compute on a Mac through Metal: kernels, buffers and ready-made operations" },
   { name: "test", repo: "extension-test", summary: "Typed checks and reports for silica test" },
   { name: "example", repo: "extension-example", summary: "The template for writing your own extension" },
 ] as const;
