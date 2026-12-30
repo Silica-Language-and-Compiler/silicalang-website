@@ -54,6 +54,10 @@ echo "--- build web/"
 echo "--- run the playground examples"
 examples="$(mktemp -d "${TMPDIR:-/tmp}/pg-examples.XXXXXX")"
 cp web/src/examples/*.silica "$examples/"
+# sand.silica calls SSE2 instructions, for the production server. NEON has the same ones for ARM.
+case "$(uname -m)" in
+  arm64 | aarch64) sed 's/sse2_/neon_/g' web/src/examples/sand.silica > "$examples/sand.silica" ;;
+esac
 for program in "$examples"/*.silica; do
   name="$(basename "$program")"
   code=0

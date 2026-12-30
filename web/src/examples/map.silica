@@ -1,0 +1,51 @@
+// map makes a new list by applying a function to every element, in order.
+//
+// The type arguments are the element type, the result's element type and the memory space:
+// map[int64, string, mem(normal)] turns a list of int64 into a list of string.
+
+fn size(n: int64) -> string {
+    case n of {
+        x: int64 if x < 10 -> "small";
+        x: int64 if x < 100 -> "medium";
+        _: int64 -> "large"
+    }
+}
+
+fn show_number(n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(n);
+        _: atom <- print(" ")
+    produces
+        pure :ok
+    end
+}
+
+fn show_word(s: string) -> atom {
+    sequence proc[device_io]
+        _: atom <- print(s);
+        _: atom <- print(" ")
+    produces
+        pure :ok
+    end
+}
+
+fn main() -> atom {
+    sequence proc[device_io, mem(normal)]
+        numbers: List[int64, mem(normal)] <- [3, 14, 15, 92, 653];
+
+        // The function can be written in place, or be a named one such as size.
+        doubled: List[int64, mem(normal)] <- map[int64, int64, mem(normal)](numbers, fn(n: int64) -> int64 { n * 2 });
+        sizes: List[string, mem(normal)] <- map[int64, string, mem(normal)](numbers, size);
+
+        // map calls the function on the first element first, so it can also print a list.
+        _: atom <- print("numbers: ");
+        _: List[atom, mem(normal)] <- map[int64, atom, mem(normal)](numbers, show_number);
+        _: atom <- print("\ndoubled: ");
+        _: List[atom, mem(normal)] <- map[int64, atom, mem(normal)](doubled, show_number);
+        _: atom <- print("\nsizes:   ");
+        _: List[atom, mem(normal)] <- map[string, atom, mem(normal)](sizes, show_word);
+        _: atom <- println("")
+    produces
+        pure :ok
+    end
+}

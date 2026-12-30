@@ -1,0 +1,150 @@
+// Falling sand, computed with the processor's own vector instructions.
+//
+// This playground runs on an x86-64 chip, so the program uses SSE2: each comparison, and and xor
+// below is one instruction that works on 16 cells at once. For an ARM chip, such as the one in an
+// Apple silicon Mac, replace every sse2_ with neon_.
+//
+// A cell is one int8, and a larger number is a heavier material:
+//
+//   0 air    1 water ~    2 sand o    3 stone #
+//
+// There is one rule: a cell changes places with a lighter one. So sand falls through air, sinks in
+// water and rests on stone. Moving never branches on what a cell holds: a comparison makes a mask,
+// and the mask decides which of the 16 cells change.
+
+// The box is 16 rows of 32 cells with walls of stone. The last 16 cells of the buffer are spare
+// room, so that 16 cells can always be read at once.
+
+// Moves `material` from the 16 cells at `here` to the 16 cells at `there`, wherever it can go.
+fn move_16(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, material: int8, here: int64, there: int64) -> atom {
+    sequence proc[mem(normal)]
+        a: sse2_int8x16 <- sse2_load_buffer_int8x16(box.cells, here);
+        b: sse2_int8x16 <- sse2_load_buffer_int8x16(box.cells, there);
+        wanted: sse2_int8x16 <- sse2_ram_broadcast_int8x16(material);
+
+        // Compare: every lane becomes all ones for yes, or all zeros for no.
+        found: sse2_int8x16 <- sse2_ram_equal_int8x16(a, wanted);
+        lighter: sse2_int8x16 <- sse2_ram_greater_int8x16(wanted, b);
+        mask: sse2_int8x16 <- sse2_ram_and_int8x16(found, lighter);
+
+        // Swap a and b where the mask is ones: a xor (a xor b) is b, and a xor 0 is still a.
+        change: sse2_int8x16 <- sse2_ram_and_int8x16(mask, sse2_ram_xor_int8x16(a, b));
+        _: atom <- sse2_store_buffer_int8x16(box.cells, here, sse2_ram_xor_int8x16(a, change));
+
+        // Water that flows sideways overlaps itself, so read `there` again before changing it.
+        c: sse2_int8x16 <- sse2_load_buffer_int8x16(box.cells, there);
+        done: atom <- sse2_store_buffer_int8x16(box.cells, there, sse2_ram_xor_int8x16(c, change))
+    produces
+        pure done
+    end
+}
+
+// A whole row is two vectors. `to` is how far away the target is: 32 is straight down, 31 is down
+// and to the left, 1 is to the right.
+fn move_row(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, material: int8, row: int64, to: int64) -> atom {
+    _: atom <- move_16(box, material, row * 32, row * 32 + to);
+    move_16(box, material, row * 32 + 16, row * 32 + 16 + to)
+}
+
+// Rows go from the bottom up, so that nothing falls twice in one step. `side` is 1 or -1: taking
+// turns keeps the piles even.
+fn step(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, row: int64, side: int64) -> atom {
+    case row == 0 of {
+        true -> :ok;
+        false -> {
+            _: atom <- move_row(box, 2, row, 32);
+            _: atom <- move_row(box, 2, row, 32 + side);
+            _: atom <- move_row(box, 2, row, 32 - side);
+            _: atom <- move_row(box, 1, row, 32);
+            _: atom <- move_row(box, 1, row, 32 + side);
+            _: atom <- move_row(box, 1, row, 32 - side);
+            _: atom <- move_row(box, 1, row, side);
+            step(box, row - 1, side)
+        }
+    }
+}
+
+// Sand pours in at the left and water at the right.
+fn run(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, steps: int64, side: int64) -> atom {
+    case steps == 0 of {
+        true -> :ok;
+        false -> {
+            _: atom <- sequence proc[mem(normal)]
+                _: atom <- write_buf(box.cells, 32 + 10, 2);
+                last: atom <- write_buf(box.cells, 32 + 22, 1)
+            produces
+                pure last
+            end;
+            _: atom <- step(box, 14, side);
+            run(box, steps - 1, 0 - side)
+        }
+    }
+}
+
+// The empty box: walls, and two ledges in the way.
+fn start_cell(row: int64, column: int64) -> int8 {
+    wall: boolean <- (row == 0) or (row >= 15) or (column == 0) or (column == 31);
+    left_ledge: boolean <- (row == 6) and (column > 6) and (column < 13);
+    right_ledge: boolean <- (row == 9) and (column > 17) and (column < 25);
+    case wall or left_ledge or right_ledge of { true -> 3; false -> 0 }
+}
+
+fn build(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, i: int64) -> atom {
+    case i == 528 of {
+        true -> :ok;
+        false -> {
+            _: atom <- sequence proc[mem(normal)]
+                done: atom <- write_buf(box.cells, i, start_cell(i / 32, i % 32))
+            produces
+                pure done
+            end;
+            build(box, i + 1)
+        }
+    }
+}
+
+fn picture(cell: int8) -> string {
+    case cell of { 0 -> " "; 1 -> "~"; 2 -> "o"; _: int8 -> "#" }
+}
+
+fn draw(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, i: int64) -> atom {
+    case i == 512 of {
+        true -> :ok;
+        false -> {
+            _: atom <- sequence proc[device_io, mem(normal)]
+                cell: int8 <- read_buf(box.cells, i);
+                _: atom <- print(picture(cell));
+                done: atom <- case i % 32 == 31 of { true -> println(""); false -> :ok }
+            produces
+                pure done
+            end;
+            draw(box, i + 1)
+        }
+    }
+}
+
+// Runs some steps, then draws the box.
+fn show(box: { home: region(L, normal), cells: buf(L, normal, int8, 528) }, title: string, steps: int64) -> atom {
+    _: atom <- run(box, steps, 1);
+    sequence proc[device_io]
+        _: atom <- println(title);
+        done: atom <- draw(box, 0)
+    produces
+        pure done
+    end
+}
+
+fn main() -> atom {
+    sequence proc[mem(normal)]
+        L: lifetime <- fresh_lifetime();
+        home: region(L, normal) <- alloc_region(normal);
+        cells: buf(L, normal, int8, 528) <- alloc_buf(home, 528);
+        box: { home: region(L, normal), cells: buf(L, normal, int8, 528) } <- { home: home, cells: cells };
+        _: atom <- build(box, 0);
+        _: atom <- show(box, "after 8 steps", 8);
+        _: atom <- show(box, "after 30 steps", 22);
+        _: atom <- show(box, "after 90 steps", 60)
+    produces
+        pure :ok
+    end
+}

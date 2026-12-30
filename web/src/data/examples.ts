@@ -48,6 +48,15 @@ export const EXAMPLE_GROUPS: { label: string; items: Example[] }[] = [
     ],
   },
   {
+    label: "Map, filter, reduce",
+    items: [
+      example("map", "Map", "Change every element"),
+      example("filter", "Filter", "Keep some elements"),
+      example("reduce", "Reduce", "Fold a list into one value"),
+      example("pipeline", "List pipeline", "All three together"),
+    ],
+  },
+  {
     label: "Control flow",
     items: [
       example("case", "Case and guards", "Patterns with conditions"),
@@ -61,8 +70,11 @@ export const EXAMPLE_GROUPS: { label: string; items: Example[] }[] = [
       example("tuples", "Tuples", "Tagged results"),
       example("lists", "Lists", "Head and tail patterns"),
       example("shapes", "Sum types", "Matching tagged tuples"),
-      example("pipeline", "List pipeline", "map, filter and fold"),
     ],
+  },
+  {
+    label: "Vector instructions",
+    items: [example("sand", "Falling sand", "16 cells at a time, SSE2")],
   },
 ];
 

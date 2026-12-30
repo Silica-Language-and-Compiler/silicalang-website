@@ -1,0 +1,44 @@
+// reduce folds a list into one value. The function takes the value so far and the next element,
+// and returns the new value so far; the second argument is the value to start from.
+
+fn larger(a: int64, b: int64) -> int64 {
+    case a > b of { true -> a; false -> b }
+}
+
+// The result can have another type than the elements: here, words become one string.
+fn join(line: string, word: string) -> string {
+    case length_bytes(line) == 0 of {
+        true -> word;
+        false -> concat(line, concat(" ", word))
+    }
+}
+
+fn show(label: string, n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print(label);
+        _: atom <- print_int64(n);
+        _: atom <- println("")
+    produces
+        pure :ok
+    end
+}
+
+fn main() -> atom {
+    sequence proc[device_io, mem(normal)]
+        numbers: List[int64, mem(normal)] <- [3, 1, 4, 1, 5, 9, 2, 6];
+        sum: int64 <- reduce[int64, mem(normal)](numbers, 0, fn(total: int64, n: int64) -> int64 { total + n });
+        largest: int64 <- reduce[int64, mem(normal)](numbers, 0, larger);
+
+        // Elements arrive first to last, so this reads the list as the digits of one number.
+        digits: int64 <- reduce[int64, mem(normal)](numbers, 0, fn(so_far: int64, n: int64) -> int64 { so_far * 10 + n });
+
+        words: List[string, mem(normal)] <- ["many", "values", "become", "one"];
+        line: string <- reduce[string, string, mem(normal)](words, "", join);
+        _: atom <- show("sum:     ", sum);
+        _: atom <- show("largest: ", largest);
+        _: atom <- show("digits:  ", digits);
+        _: atom <- println(concat("joined:  ", line))
+    produces
+        pure :ok
+    end
+}

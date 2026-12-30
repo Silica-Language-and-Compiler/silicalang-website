@@ -1,0 +1,40 @@
+// filter keeps the elements for which a function returns true, in their original order.
+// The list it reads is unchanged.
+
+fn is_even(n: int64) -> boolean {
+    n % 2 == 0
+}
+
+fn show(label: string, xs: List[int64, mem(normal)]) -> atom {
+    sequence proc[device_io, mem(normal)]
+        _: atom <- print(label);
+        _: List[atom, mem(normal)] <- map[int64, atom, mem(normal)](xs, show_number);
+        _: atom <- println("")
+    produces
+        pure :ok
+    end
+}
+
+fn show_number(n: int64) -> atom {
+    sequence proc[device_io]
+        _: atom <- print_int64(n);
+        _: atom <- print(" ")
+    produces
+        pure :ok
+    end
+}
+
+fn main() -> atom {
+    sequence proc[mem(normal)]
+        readings: List[int64, mem(normal)] <- [12, 7, 41, 30, 5, 28, 19];
+        even: List[int64, mem(normal)] <- filter[int64, mem(normal)](readings, is_even);
+        mid: List[int64, mem(normal)] <- filter[int64, mem(normal)](readings, fn(n: int64) -> boolean { (n > 10) and (n < 30) });
+        none: List[int64, mem(normal)] <- filter[int64, mem(normal)](readings, fn(n: int64) -> boolean { n > 100 });
+        _: atom <- show("readings:  ", readings);
+        _: atom <- show("even:      ", even);
+        _: atom <- show("11 to 29:  ", mid);
+        _: atom <- show("above 100: ", none)
+    produces
+        pure :ok
+    end
+}
