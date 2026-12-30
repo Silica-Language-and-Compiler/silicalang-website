@@ -38,6 +38,8 @@ $ cd web && npm run dev      # in another: http://localhost:4321, reloads as you
 | Playground examples | a file in `web/src/examples/`, listed in `web/src/data/examples.ts` |
 | Colours and fonts | `web/src/styles/global.css` |
 
+The falling sand example calls SSE2 instructions, because the production server is x86-64. On an ARM machine the playground rejects it with E2220 until each `sse2_` is replaced by `neon_`; `scripts/ci.sh` does that for its own run.
+
 Add shadcn components with `npx shadcn@latest add <name>` in `web/`. Light and dark follow the browser's setting.
 
 ## Layout
